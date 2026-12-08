@@ -5,7 +5,7 @@ import Combine
 @MainActor
 final class AgentMonitorStore: ObservableObject {
     @Published var sessions: [AgentSession] = []
-    @Published var phase: IslandPhase = .idle
+    @Published var phase: IslandPhase = .sleep
     @Published var expandedScreenID: UInt32? = nil
     @Published var isPinned: Bool = false
     @Published var activeToast: NotchToast? = nil
@@ -34,6 +34,10 @@ final class AgentMonitorStore: ObservableObject {
 
     var isHovering: Bool { hoveredScreenID != nil }
 
+    var hasActiveWork: Bool {
+        displayedSessions.contains { $0.status == .running || $0.status == .waiting }
+    }
+
     func phase(for screenID: UInt32) -> IslandPhase {
         switch phase {
         case .toast:
@@ -42,9 +46,11 @@ final class AgentMonitorStore: ObservableObject {
             if expandedScreenID == nil || expandedScreenID == screenID {
                 return .expanded
             }
-            return displayedSessions.isEmpty ? .sleep : .idle
-        case .idle, .sleep:
-            return phase
+            return hasActiveWork ? .idle : .sleep
+        case .idle:
+            return hasActiveWork ? .idle : .sleep
+        case .sleep:
+            return .sleep
         }
     }
 
@@ -411,10 +417,11 @@ final class AgentMonitorStore: ObservableObject {
 
     private func syncIdleSleepPhase() {
         if phase == .toast || phase == .expanded { return }
-        if displayedSessions.isEmpty {
-            phase = .sleep
-        } else {
-            phase = .idle
+        let next: IslandPhase = hasActiveWork ? .idle : .sleep
+        if phase != next {
+            withAnimation(.easeInOut(duration: 0.28)) {
+                phase = next
+            }
         }
     }
 
@@ -477,7 +484,7 @@ final class AgentMonitorStore: ObservableObject {
                 guard !Task.isCancelled, let self, !self.isHovering, !self.isPinned else { return }
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                     self.expandedScreenID = nil
-                    self.phase = self.displayedSessions.isEmpty ? .sleep : .idle
+                    self.phase = self.hasActiveWork ? .idle : .sleep
                 }
             }
         } else if phase == .toast {
@@ -490,7 +497,7 @@ final class AgentMonitorStore: ObservableObject {
             isPinned = false
             withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                 expandedScreenID = nil
-                phase = displayedSessions.isEmpty ? .sleep : .idle
+                phase = hasActiveWork ? .idle : .sleep
             }
         } else {
             isPinned = true
@@ -506,7 +513,7 @@ final class AgentMonitorStore: ObservableObject {
         if !isPinned && !isHovering {
             withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                 expandedScreenID = nil
-                phase = displayedSessions.isEmpty ? .sleep : .idle
+                phase = hasActiveWork ? .idle : .sleep
             }
         }
     }
@@ -516,7 +523,7 @@ final class AgentMonitorStore: ObservableObject {
         activeToast = nil
         expandedScreenID = nil
         withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-            phase = displayedSessions.isEmpty ? .sleep : .idle
+            phase = hasActiveWork ? .idle : .sleep
         }
     }
 

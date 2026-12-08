@@ -127,20 +127,24 @@ struct NotchIslandRootView: View {
             let tick = Int(timeline.date.timeIntervalSinceReferenceDate / 0.18)
 
             VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 0) {
-                    ConcaveFilletShape(isLeft: true)
-                        .fill(Color.black)
-                        .frame(width: 10, height: 10)
+                if localPhase != .sleep {
+                    HStack(alignment: .top, spacing: 0) {
+                        ConcaveFilletShape(isLeft: true)
+                            .fill(Color.black)
+                            .frame(width: 10, height: 10)
 
-                    islandCore(tick: tick)
+                        islandCore(tick: tick)
 
-                    ConcaveFilletShape(isLeft: false)
-                        .fill(Color.black)
-                        .frame(width: 10, height: 10)
+                        ConcaveFilletShape(isLeft: false)
+                            .fill(Color.black)
+                            .frame(width: 10, height: 10)
+                    }
+                    .transition(.opacity)
                 }
                 Spacer(minLength: 0)
             }
             .frame(width: NotchWindowController.canvasWidth, height: NotchWindowController.canvasHeight, alignment: .top)
+            .animation(.easeInOut(duration: 0.25), value: localPhase == .sleep)
         }
         .onChange(of: store.activeToast?.id) { _, _ in
             guard let toast = store.activeToast else { return }
@@ -192,21 +196,6 @@ struct NotchIslandRootView: View {
                     .frame(width: 9, height: 9)
                     .overlay(Circle().stroke(Color.white.opacity(0.05), lineWidth: 1))
                     .frame(height: barHeight)
-            }
-
-            if localPhase == .sleep {
-                HStack {
-                    Circle()
-                        .fill(Color.white.opacity(0.22))
-                        .frame(width: 4, height: 4)
-                    Spacer()
-                    Text("AI")
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
-                        .foregroundColor(Color.white.opacity(0.26))
-                }
-                .padding(.horizontal, 16)
-                .frame(height: barHeight)
-                .transition(.opacity)
             }
 
             if localPhase == .idle {

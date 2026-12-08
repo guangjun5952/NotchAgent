@@ -36,6 +36,7 @@ final class NotchWindowController {
         rebuildPanelsForAllScreens()
         installMouseMonitors()
         observeScreenAndState()
+        evaluatePointerPosition()
     }
 
     func screenIDUnderMouse() -> UInt32? {
@@ -142,6 +143,15 @@ final class NotchWindowController {
         var hoveredEntryID: UInt32? = nil
 
         for entry in entries.values {
+            let localPhase = store.phase(for: entry.screenID)
+
+            // Completely invisible & click-through when sleeping (no AI running)
+            if localPhase == .sleep {
+                entry.panel.alphaValue = 0
+                entry.panel.ignoresMouseEvents = true
+                continue
+            }
+
             // Independent per-screen fullscreen auto-hide check
             if store.hideInFullscreen {
                 let menuBarGone = !entry.hasPhysicalNotch && abs(entry.screen.frame.maxY - entry.screen.visibleFrame.maxY) < 2
@@ -182,9 +192,9 @@ final class NotchWindowController {
         }
 
         store.$phase
-            .combineLatest(store.$expandedScreenID)
+            .combineLatest(store.$expandedScreenID, store.$demoModeEnabled)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _, _ in
+            .sink { [weak self] _, _, _ in
                 self?.evaluatePointerPosition()
             }
             .store(in: &cancellables)
