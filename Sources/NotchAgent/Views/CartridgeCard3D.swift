@@ -18,6 +18,7 @@ struct CartridgeCard3D: View {
 
     private var isRunning: Bool { session.status == .running }
     private var isWaiting: Bool { session.status == .waiting }
+    private var isUnreadDone: Bool { session.status == .completed && session.isUnreadCompleted }
     private var isPaused: Bool { session.status == .paused || session.status == .idle }
 
     private var pitchX: Double {
@@ -121,11 +122,13 @@ struct CartridgeCard3D: View {
 
     private var borderBaseColor: Color {
         if isWaiting { return Color(hex: 0xFF453A).opacity(0.55) }
+        if isUnreadDone { return Color(hex: 0x00C48C).opacity(0.45) }
         return Color.white.opacity(isHovered ? 0.17 : 0.095)
     }
 
     private var innerBackground: Color {
         if isWaiting { return Color(hex: 0x1A1111) }
+        if isUnreadDone { return isHovered ? Color(hex: 0x161E1B) : Color(hex: 0x121816) }
         if isHovered { return Color(hex: 0x19191C) }
         return Color(hex: 0x141416)
     }
@@ -198,6 +201,19 @@ struct CartridgeCard3D: View {
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
             .buttonStyle(.plain)
+        } else if isUnreadDone {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Color(hex: 0x00C48C))
+                    .frame(width: 5, height: 5)
+                Text("未读 · 完成")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(Color(hex: 0x00C48C))
+            }
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2.5)
+            .background(Color(hex: 0x0F221C))
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         } else if isPaused {
             Text("IDLE")
                 .font(.system(size: 10, weight: .medium, design: .monospaced))

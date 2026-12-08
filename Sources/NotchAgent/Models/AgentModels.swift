@@ -82,6 +82,7 @@ struct AgentSession: Identifiable, Equatable {
     var workingDirectory: String?
     var pid: Int32?
     var source: String // "hook" | "transcript" | "process" | "demo"
+    var isUnreadCompleted: Bool = false
 
     var elapsedSeconds: Int {
         max(0, Int(Date().timeIntervalSince(startedAt)))
@@ -101,6 +102,7 @@ struct AgentSession: Identifiable, Equatable {
 
 struct NotchToast: Identifiable, Equatable {
     let id: UUID
+    let sessionId: String?
     let brand: AgentBrand
     let kicker: String
     let title: String
@@ -115,6 +117,7 @@ struct NotchToast: Identifiable, Equatable {
 
     init(
         id: UUID = UUID(),
+        sessionId: String? = nil,
         brand: AgentBrand,
         kicker: String,
         title: String,
@@ -127,6 +130,7 @@ struct NotchToast: Identifiable, Equatable {
         duration: TimeInterval = 4.8
     ) {
         self.id = id
+        self.sessionId = sessionId
         self.brand = brand
         self.kicker = kicker
         self.title = title

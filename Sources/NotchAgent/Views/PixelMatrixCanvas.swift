@@ -92,11 +92,17 @@ struct IdleRightKineticWing: View {
                 let ag = sessions[agIdx]
                 let isRunning = ag.status == .running
                 let isWaiting = ag.status == .waiting
+                let isUnreadDone = ag.status == .completed && ag.isUnreadCompleted
                 let isPaused = ag.status == .paused || ag.status == .idle
 
-                let wave = isRunning
-                    ? (sin(Double(tick) * 0.48 + Double(c) * 0.72) * 0.24 + 0.76)
-                    : 0.65
+                let wave: Double
+                if isRunning {
+                    wave = sin(Double(tick) * 0.48 + Double(c) * 0.72) * 0.24 + 0.76
+                } else if isUnreadDone {
+                    wave = 1.0
+                } else {
+                    wave = 0.65
+                }
                 let maxRows = max(1, Int(((ag.progress / 100.0) * 6.0 * wave).rounded()))
 
                 for r in 0..<maxRows {
@@ -107,6 +113,8 @@ struct IdleRightKineticWing: View {
                         color = Color(hex: 0x52525B)
                     } else if isWaiting && (tick % 6 < 3) {
                         color = Color(hex: 0xFF453A)
+                    } else if isUnreadDone && r == maxRows - 1 && (tick % 8 < 5) {
+                        color = Color(hex: 0x00C48C)
                     } else if r == maxRows - 1 && isRunning {
                         color = Color.white
                     } else {

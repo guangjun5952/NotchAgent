@@ -84,6 +84,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.triggerTestToast(brand: .workbuddy, alert: true)
     }
 
+    @objc private func markAllRead() {
+        store.markAllCompletedRead()
+    }
+
     @objc private func quitApp() {
         NSApp.terminate(nil)
     }
@@ -119,6 +123,16 @@ extension AppDelegate: NSMenuDelegate {
         )
         expandItem.target = self
         menu.addItem(expandItem)
+
+        if store.unreadCompletedCount > 0 {
+            let readAll = NSMenuItem(
+                title: "全部已完成标记已读（\(store.unreadCompletedCount)）",
+                action: #selector(markAllRead),
+                keyEquivalent: "r"
+            )
+            readAll.target = self
+            menu.addItem(readAll)
+        }
 
         let demoItem = NSMenuItem(
             title: store.demoModeEnabled ? "关闭 6 卡翻页演示（切回真实监测）" : "开启 6 卡翻页演示模式",

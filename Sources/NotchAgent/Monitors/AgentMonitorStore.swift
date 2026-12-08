@@ -17,6 +17,7 @@ final class AgentMonitorStore: ObservableObject {
     private var hookSessions: [String: AgentSession] = [:]
     private var processSessions: [String: AgentSession] = [:]
     private var codexRolloutSessions: [String: AgentSession] = [:]
+    private var unreadCompletedSessions: [String: AgentSession] = [:]
     private var agyTranscriptSnapshots: [AgyTranscriptSnapshot] = []
     private var demoSessions: [AgentSession] = []
 
@@ -34,8 +35,14 @@ final class AgentMonitorStore: ObservableObject {
 
     var isHovering: Bool { hoveredScreenID != nil }
 
+    var unreadCompletedCount: Int {
+        displayedSessions.filter { $0.status == .completed && $0.isUnreadCompleted }.count
+    }
+
     var hasActiveWork: Bool {
-        displayedSessions.contains { $0.status == .running || $0.status == .waiting }
+        displayedSessions.contains {
+            $0.status == .running || $0.status == .waiting || ($0.status == .completed && $0.isUnreadCompleted)
+        }
     }
 
     func phase(for screenID: UInt32) -> IslandPhase {
@@ -167,29 +174,37 @@ final class AgentMonitorStore: ObservableObject {
 
         case "userpromptsubmit":
             existing.status = .running
+            existing.isUnreadCompleted = false
             existing.startedAt = Date()
             existing.step = event.step ?? "理解需求与制定方案..."
             existing.progress = 18
+            unreadCompletedSessions.removeValue(forKey: existing.id)
 
         case "pretooluse":
             existing.status = .running
+            existing.isUnreadCompleted = false
             let tool = event.toolName ?? event.step ?? "执行操作"
             existing.step = "正在调用 \(tool)..."
             existing.progress = min(92, max(existing.progress + 7, 25))
+            unreadCompletedSessions.removeValue(forKey: existing.id)
 
         case "posttooluse":
             existing.status = .running
+            existing.isUnreadCompleted = false
             let tool = event.toolName ?? event.step ?? "步骤"
             existing.step = "已完成 \(tool)，继续推进..."
             existing.progress = min(95, existing.progress + 6)
+            unreadCompletedSessions.removeValue(forKey: existing.id)
 
         case "notification", "permission", "waiting":
             let msg = event.message ?? event.step ?? "需要你的授权确认"
             existing.status = .waiting
+            existing.isUnreadCompleted = false
             existing.step = msg
             hookSessions[sessionKey] = existing
             rebuildSessionList()
             showToast(NotchToast(
+                sessionId: existing.id,
                 brand: brand,
                 kicker: "\(brand.displayName) · ACTION REQUIRED",
                 title: "\(project) 等待确认",
@@ -205,12 +220,15 @@ final class AgentMonitorStore: ObservableObject {
 
         case "stop", "completed", "done":
             existing.status = .completed
+            existing.isUnreadCompleted = true
             existing.progress = 100
             let summary = event.message ?? event.step ?? "本轮任务已完成"
             existing.step = summary
-            hookSessions[sessionKey] = existing
+            hookSessions.removeValue(forKey: sessionKey)
+            unreadCompletedSessions[existing.id] = existing
             rebuildSessionList()
             showToast(NotchToast(
+                sessionId: existing.id,
                 brand: brand,
                 kicker: "\(brand.displayName) · COMPLETED",
                 title: "\(project) 任务已完成",
@@ -231,8 +249,10 @@ final class AgentMonitorStore: ObservableObject {
 
         default:
             existing.status = .running
+            existing.isUnreadCompleted = false
             if let s = event.step { existing.step = s }
             if let p = event.progress { existing.progress = min(100, max(0, p)) }
+            unreadCompletedSessions.removeValue(forKey: existing.id)
         }
 
         hookSessions[sessionKey] = existing
@@ -298,25 +318,49 @@ final class AgentMonitorStore: ObservableObject {
 
     private func mergeAgySnapshots(_ snaps: [AgyTranscriptSnapshot]) {
         agyTranscriptSnapshots = snaps
-        for snap in snaps where snap.justCompleted {
-            // Exact 1:1 lookup by conversationId -> exact PID, TTY, Terminal/IDE, and project!
-            let matchedProc = processSessions.values.first(where: {
-                $0.brand == .agy && $0.conversationId == snap.conversationId
-            })
-            let projectTitle = matchedProc?.project ?? snap.projectTitle
-            let terminal = matchedProc?.terminalApp ?? "Terminal"
-            showToast(NotchToast(
-                brand: .agy,
-                kicker: "Antigravity · COMPLETED",
-                title: "\(projectTitle) 本轮执行完成",
-                subtitle: "\(snap.stepDescription) · \(terminal)",
-                isAlert: false,
-                terminalApp: terminal,
-                tty: matchedProc?.tty,
-                projectName: matchedProc?.project,
-                workingDirectory: matchedProc?.workingDirectory,
-                duration: 5.0
-            ))
+        for snap in snaps {
+            let doneKey = "done-agy-\(snap.conversationId)"
+            if snap.isActivelyWorking {
+                unreadCompletedSessions.removeValue(forKey: doneKey)
+            } else if snap.justCompleted {
+                let matchedProc = processSessions.values.first(where: {
+                    $0.brand == .agy && $0.conversationId == snap.conversationId
+                })
+                let projectTitle = matchedProc?.project ?? snap.projectTitle
+                let terminal = matchedProc?.terminalApp ?? "Terminal"
+                let completedSession = AgentSession(
+                    id: doneKey,
+                    brand: .agy,
+                    project: projectTitle,
+                    step: snap.stepDescription,
+                    progress: 100,
+                    startedAt: matchedProc?.startedAt ?? snap.modifiedAt.addingTimeInterval(-30),
+                    lastUpdatedAt: snap.modifiedAt,
+                    status: .completed,
+                    terminalApp: terminal,
+                    tty: matchedProc?.tty,
+                    conversationId: snap.conversationId,
+                    workingDirectory: matchedProc?.workingDirectory,
+                    pid: matchedProc?.pid,
+                    source: "unread-done",
+                    isUnreadCompleted: true
+                )
+                unreadCompletedSessions[doneKey] = completedSession
+
+                showToast(NotchToast(
+                    sessionId: doneKey,
+                    brand: .agy,
+                    kicker: "Antigravity · COMPLETED",
+                    title: "\(projectTitle) 本轮执行完成",
+                    subtitle: "\(snap.stepDescription) · \(terminal)",
+                    isAlert: false,
+                    terminalApp: terminal,
+                    tty: matchedProc?.tty,
+                    projectName: matchedProc?.project,
+                    workingDirectory: matchedProc?.workingDirectory,
+                    duration: 5.0
+                ))
+            }
         }
         rebuildSessionList()
     }
@@ -325,31 +369,53 @@ final class AgentMonitorStore: ObservableObject {
         var next: [String: AgentSession] = [:]
         for snap in snaps {
             let key = "codex-rollout-\(snap.sessionId)"
+            let doneKey = "done-codex-\(snap.sessionId)"
             let appName = snap.isDesktopApp ? "Codex Desktop" : "Terminal"
-            let session = AgentSession(
-                id: key,
-                brand: .codex,
-                project: snap.projectTitle,
-                step: snap.stepDescription,
-                progress: snap.progress,
-                startedAt: snap.startedAt,
-                lastUpdatedAt: snap.modifiedAt,
-                status: snap.isRunning ? .running : .completed,
-                terminalApp: appName,
-                tty: nil,
-                conversationId: snap.sessionId,
-                workingDirectory: snap.cwd,
-                pid: nil,
-                source: "codex-rollout"
-            )
-            next[key] = session
 
-            if snap.justCompleted {
+            if snap.isRunning {
+                unreadCompletedSessions.removeValue(forKey: doneKey)
+                next[key] = AgentSession(
+                    id: key,
+                    brand: .codex,
+                    project: snap.projectTitle,
+                    step: snap.stepDescription,
+                    progress: snap.progress,
+                    startedAt: snap.startedAt,
+                    lastUpdatedAt: snap.modifiedAt,
+                    status: .running,
+                    terminalApp: appName,
+                    tty: nil,
+                    conversationId: snap.sessionId,
+                    workingDirectory: snap.cwd,
+                    pid: nil,
+                    source: "codex-rollout"
+                )
+            } else if snap.justCompleted {
+                let completedSession = AgentSession(
+                    id: doneKey,
+                    brand: .codex,
+                    project: snap.projectTitle,
+                    step: "本轮任务已完成 · 点击查看",
+                    progress: 100,
+                    startedAt: snap.startedAt,
+                    lastUpdatedAt: snap.modifiedAt,
+                    status: .completed,
+                    terminalApp: appName,
+                    tty: nil,
+                    conversationId: snap.sessionId,
+                    workingDirectory: snap.cwd,
+                    pid: nil,
+                    source: "unread-done",
+                    isUnreadCompleted: true
+                )
+                unreadCompletedSessions[doneKey] = completedSession
+
                 showToast(NotchToast(
+                    sessionId: doneKey,
                     brand: .codex,
                     kicker: "Codex · COMPLETED",
                     title: "\(snap.projectTitle) 已完成",
-                    subtitle: "用时 \(session.elapsedFormatted) · 点击切回 Codex 查看",
+                    subtitle: "用时 \(completedSession.elapsedFormatted) · 点击切回 Codex 查看",
                     isAlert: false,
                     terminalApp: appName,
                     projectName: snap.projectTitle,
@@ -364,16 +430,14 @@ final class AgentMonitorStore: ObservableObject {
 
     private func rebuildSessionList() {
         let now = Date()
-        // Expire stale completed/idle hook sessions after 6 minutes
         hookSessions = hookSessions.filter { _, s in
-            if s.status == .completed { return now.timeIntervalSince(s.lastUpdatedAt) < 180 }
-            return now.timeIntervalSince(s.lastUpdatedAt) < 900
+            now.timeIntervalSince(s.lastUpdatedAt) < 900
         }
 
-        var merged: [AgentSession] = Array(hookSessions.values)
+        // Only surface actively running, waiting, or unread-completed sessions
+        var merged: [AgentSession] = hookSessions.values.filter { $0.status == .running || $0.status == .waiting }
 
-        // Add Codex Desktop / CLI rollout sessions (live real-time state from ~/.codex/sessions)
-        for codexSession in codexRolloutSessions.values {
+        for codexSession in codexRolloutSessions.values where codexSession.status == .running {
             let duplicate = merged.contains { hs in
                 hs.brand == .codex &&
                 (hs.workingDirectory == codexSession.workingDirectory || hs.project == codexSession.project)
@@ -383,8 +447,10 @@ final class AgentMonitorStore: ObservableObject {
             }
         }
 
-        // Add process-discovered sessions if not already represented by a hook session on the same brand + cwd/pid
-        for procSession in processSessions.values {
+        for procSession in processSessions.values where procSession.status == .running || procSession.status == .waiting {
+            if let cid = procSession.conversationId {
+                unreadCompletedSessions.removeValue(forKey: "done-agy-\(cid)")
+            }
             let duplicateOfHook = merged.contains { hs in
                 hs.source == "hook" &&
                 hs.brand == procSession.brand &&
@@ -396,23 +462,79 @@ final class AgentMonitorStore: ObservableObject {
             }
         }
 
-        // Sort: waiting first, then running, then paused/completed, then newest
-        merged.sort { a, b in
-            let rank: (AgentStatus) -> Int = {
-                switch $0 {
-                case .waiting: return 0
-                case .running: return 1
-                case .paused: return 2
-                case .idle: return 3
-                case .completed: return 4
-                }
+        // Keep ALL unread completed tasks parked until user clicks them or marks all read!
+        for doneSession in unreadCompletedSessions.values {
+            let alreadyRunning = merged.contains { active in
+                active.brand == doneSession.brand &&
+                ((doneSession.conversationId != nil && active.conversationId == doneSession.conversationId) ||
+                 (doneSession.pid != nil && active.pid == doneSession.pid))
             }
-            if rank(a.status) != rank(b.status) { return rank(a.status) < rank(b.status) }
+            if !alreadyRunning {
+                merged.append(doneSession)
+            }
+        }
+
+        merged.sort { a, b in
+            let rank: (AgentSession) -> Int = {
+                if $0.status == .waiting { return 0 }
+                if $0.status == .completed && $0.isUnreadCompleted { return 1 }
+                if $0.status == .running { return 2 }
+                return 3
+            }
+            if rank(a) != rank(b) { return rank(a) < rank(b) }
             return a.lastUpdatedAt > b.lastUpdatedAt
         }
 
         sessions = merged
         syncIdleSleepPhase()
+    }
+
+    func markSessionRead(_ session: AgentSession) {
+        if demoModeEnabled {
+            demoSessions.removeAll { $0.id == session.id && $0.status == .completed }
+        } else {
+            unreadCompletedSessions.removeValue(forKey: session.id)
+            if let cid = session.conversationId {
+                unreadCompletedSessions.removeValue(forKey: "done-agy-\(cid)")
+                unreadCompletedSessions.removeValue(forKey: "done-codex-\(cid)")
+            }
+            rebuildSessionList()
+        }
+        if !hasActiveWork && phase == .expanded {
+            isPinned = false
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                expandedScreenID = nil
+                phase = .sleep
+            }
+        }
+    }
+
+    func markAllCompletedRead() {
+        if demoModeEnabled {
+            demoSessions.removeAll { $0.status == .completed }
+        } else {
+            unreadCompletedSessions.removeAll()
+            rebuildSessionList()
+        }
+        if !hasActiveWork {
+            isPinned = false
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                expandedScreenID = nil
+                phase = .sleep
+            }
+        }
+    }
+
+    func markToastReadAndDismiss(_ toast: NotchToast) {
+        if let sid = toast.sessionId {
+            unreadCompletedSessions.removeValue(forKey: sid)
+            if demoModeEnabled {
+                demoSessions.removeAll { $0.id == sid && $0.status == .completed }
+            } else {
+                rebuildSessionList()
+            }
+        }
+        dismissToast()
     }
 
     private func syncIdleSleepPhase() {
@@ -706,13 +828,35 @@ final class AgentMonitorStore: ObservableObject {
             }
         }()
 
+        let doneId = "test-done-\(brand.rawValue)-\(UUID().uuidString.prefix(4))"
+        let testDoneSession = AgentSession(
+            id: doneId,
+            brand: brand,
+            project: title,
+            step: sub,
+            progress: 100,
+            startedAt: Date().addingTimeInterval(-95),
+            lastUpdatedAt: Date(),
+            status: .completed,
+            terminalApp: brand == .codex ? "Codex Desktop" : "Cursor",
+            tty: nil,
+            conversationId: nil,
+            workingDirectory: nil,
+            pid: nil,
+            source: "unread-done",
+            isUnreadCompleted: true
+        )
+        unreadCompletedSessions[doneId] = testDoneSession
+        rebuildSessionList()
+
         showToast(NotchToast(
+            sessionId: doneId,
             brand: brand,
             kicker: "\(brand.displayName) · COMPLETED",
             title: title,
             subtitle: sub,
             isAlert: false,
-            terminalApp: "Cursor",
+            terminalApp: testDoneSession.terminalApp,
             duration: 5.0
         ))
     }

@@ -289,6 +289,20 @@ struct NotchIslandRootView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
 
+                if store.unreadCompletedCount > 0 {
+                    Button(action: { store.markAllCompletedRead() }) {
+                        Text("全部已读")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundColor(Color(hex: 0x00C48C))
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 3.5)
+                            .background(Color(hex: 0x0F221C))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: 0x00C48C).opacity(0.35), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 Button(action: { store.togglePin() }) {
                     Text(store.isPinned ? "PINNED" : "PIN")
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -409,6 +423,9 @@ struct NotchIslandRootView: View {
                             projectName: session.project,
                             workingDirectory: session.workingDirectory
                         )
+                        if session.status == .completed && session.isUnreadCompleted {
+                            store.markSessionRead(session)
+                        }
                     },
                     onApprove: {
                         store.approveSession(session)
@@ -425,6 +442,7 @@ struct NotchIslandRootView: View {
         var parts: [String] = []
         if store.runningCount > 0 { parts.append("\(store.runningCount) 运行中") }
         if store.waitingCount > 0 { parts.append("\(store.waitingCount) 待授权") }
+        if store.unreadCompletedCount > 0 { parts.append("\(store.unreadCompletedCount) 已完成未读") }
         if parts.isEmpty { parts.append("在线待命") }
         if store.pageCount > 1 { parts.append("可左右拖拽翻页") }
         return parts.joined(separator: " · ")
@@ -509,7 +527,7 @@ struct NotchIslandRootView: View {
                                 projectName: toast.projectName,
                                 workingDirectory: toast.workingDirectory
                             )
-                            store.dismissToast()
+                            store.markToastReadAndDismiss(toast)
                         }) {
                             Text(toast.isAlert ? "去确认 ↗" : "查看 ↗")
                                 .font(.system(size: 11.5, weight: .semibold))
