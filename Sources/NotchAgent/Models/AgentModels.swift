@@ -67,6 +67,17 @@ enum AgentStatus: String, Codable {
     case idle
 }
 
+enum WaitingKind: String, Codable, Equatable, Sendable {
+    case permission
+    case choice
+    case generic
+}
+
+struct AgentChoiceQuestion: Codable, Equatable, Sendable {
+    let title: String
+    let options: [String]
+}
+
 struct AgentSession: Identifiable, Equatable {
     let id: String
     var brand: AgentBrand
@@ -83,6 +94,25 @@ struct AgentSession: Identifiable, Equatable {
     var pid: Int32?
     var source: String // "hook" | "transcript" | "process" | "demo"
     var isUnreadCompleted: Bool = false
+    var replySummary: String? = nil
+    var filesSummary: String? = nil
+    var rawSessionId: String? = nil
+    var mediaPaths: [String] = []
+    var waitingKind: WaitingKind? = nil
+    var choiceQuestion: AgentChoiceQuestion? = nil
+    var approvalId: String? = nil
+    var permissionDetail: String? = nil
+
+    var hexAccentColor: String {
+        switch brand {
+        case .claude: return "#D97757"
+        case .codex: return "#6482FF"
+        case .agy: return "#3B82F6"
+        case .workbuddy: return "#00C48C"
+        case .cursor: return "#D4D4D8"
+        case .generic: return "#A1A1AA"
+        }
+    }
 
     var elapsedSeconds: Int {
         max(0, Int(Date().timeIntervalSince(startedAt)))

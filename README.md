@@ -49,6 +49,10 @@
 - **02 Nothing 风格艺术像素点阵** — 静默态左翼轮播当前活跃 AI 的 8-bit 像素精灵与 3×5 像素百分比，右翼是按各自品牌色跳动的垂直点阵柱。
 - **一体纯黑框 × ±5° 3D 像素卡匣** — 悬停 `160ms` 防误触后展开；打开几个 AI 就显示几张真实卡片，不硬塞占位卡。每张卡带实时像素小屏、16 格分段 LED 进度条、克制的 `±5°` 阻尼三维倾斜与 `0.38` 极淡倒角运行流光；超过 4 个 AI 时底部自动出现小圆点，支持**鼠标左右拖拽翻页**。
 - **像素小人完工提醒 + 精准跳回对应窗口** — 任务完工或等待授权时，在刘海内弹出对应 AI 的像素小人庆祝动画与轻提示音。点击卡片或「查看 ↗」可按 **精确 TTY / 工作区目录** 切回真正完工的 Terminal / iTerm2 标签页、VS Code / Cursor 窗口或 Codex 桌面端。
+- **离开工位也能随时盯盘：iPhone 灵动岛实时同步 (PushWard)** — 支持在 iPhone 顶部灵动岛收起态切换「项目简称优先（如 `兰溪+1 | 2▶1✓`）」或「AI 矩阵分布（如 `C1X1 | 2▶1✓`）」两种高密度排法，长按展开 4 槽位实时队列，同步更新桌面小组件，并用 10 分钟绿灯保活窗规避 iOS 频繁重建限流。
+- **飞书卡片 2.0 双向遥控（无需公网服务器）** — 按 Claude（陶土橙）/ Codex（深钴蓝）/ Antigravity（天青蓝）/ WorkBuddy（薄荷翡）分色推送，内置 SwiftUI 原生渲染的 12 帧动态像素卡匣 GIF，自动附带产出图片拼图与 `h264_videotoolbox` 硬件转码的可直播 MP4 视频。
+- **中途阶段汇报不误报完成** — 自动识别 Codex `phase: commentary` / `[STATUS]` 中途汇报并过滤内部子代理/guardian 线程，单独推送蓝底「阶段进展 · IN PROGRESS」卡片，绝不再误报成「任务已完成」。
+- **远程选择题 + 电脑权限一键审批 + 左滑续跑** — 当 Agent 中途停下来让你做方案选择（Codex `request_user_input_async` / Antigravity `ask_question` / Claude `AskUserQuestion`）或请求电脑命令执行权限（`PermissionRequest` 同步长轮询钩子）时，飞书直接弹出交互选项与允许/拒绝审批卡；点按钮或左滑回复数字 / `允许` / `拒绝` / 新指令，立即回传本机并唤醒原会话继续执行。
 
 ---
 
@@ -144,11 +148,14 @@ NotchAgent/
     ├── Models/
     │   └── AgentModels.swift     # 品牌配色、会话与通知模型
     ├── Monitors/
-    │   ├── AgentMonitorStore.swift    # 多源融合状态机与 160ms 防误触交互
-    │   ├── LocalEventServer.swift     # NWListener 本地 HTTP 推送服务 (47891)
-    │   ├── CodexSessionWatcher.swift  # Codex 桌面端 & CLI 实时 rollout 监听
-    │   ├── AgyTranscriptWatcher.swift # Antigravity CLI 实时 transcript 监听
-    │   └── ProcessScanner.swift       # 进程扫描 + 内核句柄 1:1 绑定 PID/TTY/CWD
+    │   ├── AgentMonitorStore.swift    # 多源融合状态机、远程审批协调与 160ms 防误触交互
+    │   ├── LocalEventServer.swift     # NWListener 本地 HTTP 服务 (47891) + /approval/wait 同步审批
+    │   ├── CodexSessionWatcher.swift  # Codex 桌面端 & CLI 实时流监听（区分 commentary/final/选择框）
+    │   ├── AgyTranscriptWatcher.swift # Antigravity CLI 实时监听（含 ask_question 选择题识别）
+    │   ├── ProcessScanner.swift       # 进程扫描 + 内核句柄 1:1 绑定 PID/TTY/CWD
+    │   ├── PushWardSyncService.swift  # iPhone 灵动岛 + 桌面小组件实时同步与防限流保活
+    │   ├── FeishuCardService.swift    # 飞书 Card 2.0 多主题、阶段进展、选择/审批卡与图片视频回传
+    │   └── FeishuReplyBridge.swift    # 零公网服务器 WebSocket 长连接双向回复与远程权限放行
     ├── Window/
     │   ├── NotchPanel.swift           # 多屏 NSPanel 动态对齐、点击穿透与全屏隐藏
     │   └── TerminalFocus.swift        # 按 TTY / 工作区精准切回终端与 IDE 窗口
@@ -156,6 +163,7 @@ NotchAgent/
         ├── BrandVisuals.swift         # 矢量 Brand Logo + 8-bit 像素精灵点阵库
         ├── PixelMatrixCanvas.swift    # 02 Nothing 轮播点阵 + 像素庆祝屏
         ├── CartridgeCard3D.swift      # ±5° 阻尼三维悬浮卡匣 + 0.38 运行微光
+        ├── FeishuCartridgeRenderer.swift # SwiftUI ImageRenderer 2x 动态像素卡匣 GIF 渲染器
         └── NotchIslandView.swift      # 一体纯黑刘海形变与多页拖拽翻页
 ```
 

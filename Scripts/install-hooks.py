@@ -17,6 +17,7 @@ CLAUDE_EVENTS = [
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
+    "PermissionRequest",
     "Notification",
     "Stop",
     "SessionEnd",
@@ -27,6 +28,7 @@ CODEX_EVENTS = [
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
+    "PermissionRequest",
     "Stop",
 ]
 
@@ -61,14 +63,21 @@ def install_claude_hooks():
                     {
                         "type": "command",
                         "command": f'"{HOOK_BIN}" claude "{ev}"',
-                        "timeout": 5,
+                        "timeout": 180 if ev == "PermissionRequest" else 5,
                     }
                 ]
             }
-            if ev in ("PreToolUse", "PostToolUse", "Notification"):
+            if ev in ("PreToolUse", "PostToolUse", "PermissionRequest", "Notification"):
                 entry["matcher"] = "*"
             entries.append(entry)
             changed = True
+        elif ev == "PermissionRequest":
+            for item in entries:
+                if isinstance(item, dict):
+                    for h in item.get("hooks", []):
+                        if isinstance(h, dict) and "notch-agent-hook" in str(h.get("command", "")) and h.get("timeout", 5) < 120:
+                            h["timeout"] = 180
+                            changed = True
 
     if changed:
         backup_file(path)
@@ -109,11 +118,18 @@ def install_codex_hooks():
                     {
                         "type": "command",
                         "command": f'"{HOOK_BIN}" codex "{ev}"',
-                        "timeout": 5,
+                        "timeout": 180 if ev == "PermissionRequest" else 5,
                     }
                 ],
             })
             changed = True
+        elif ev == "PermissionRequest":
+            for item in entries:
+                if isinstance(item, dict):
+                    for h in item.get("hooks", []):
+                        if isinstance(h, dict) and "notch-agent-hook" in str(h.get("command", "")) and h.get("timeout", 5) < 120:
+                            h["timeout"] = 180
+                            changed = True
 
     if changed:
         backup_file(path)

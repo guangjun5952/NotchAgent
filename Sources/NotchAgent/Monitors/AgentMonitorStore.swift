@@ -14,9 +14,14 @@ final class AgentMonitorStore: ObservableObject {
     @Published var hideInFullscreen: Bool = true
     @Published var hooksInstalled: Bool = false
 
+    let pushWard = PushWardSyncService()
+    let feishu = FeishuCardService()
+    private(set) var feishuBridge: FeishuReplyBridge?
+
     private var hookSessions: [String: AgentSession] = [:]
     private var processSessions: [String: AgentSession] = [:]
     private var codexRolloutSessions: [String: AgentSession] = [:]
+    private var agyActiveSessions: [String: AgentSession] = [:]
     private var unreadCompletedSessions: [String: AgentSession] = [:]
     private var agyTranscriptSnapshots: [AgyTranscriptSnapshot] = []
     private var demoSessions: [AgentSession] = []
@@ -64,6 +69,39 @@ final class AgentMonitorStore: ObservableObject {
     init() {
         checkHooksStatus()
         startServices()
+        let bridge = FeishuReplyBridge(store: self, feishu: feishu)
+        self.feishuBridge = bridge
+        bridge.start()
+    }
+
+    /// Called by FeishuReplyBridge when a remote follow-up turn finishes.
+    func completeRemoteSession(
+        runSessionKey: String,
+        completedSession: AgentSession,
+        replyToFeishuMessageId: String
+    ) {
+        hookSessions.removeValue(forKey: runSessionKey)
+        unreadCompletedSessions[completedSession.id] = completedSession
+        rebuildSessionList()
+        pushWard.notifyTaskCompleted(completedSession)
+        feishu.notifyTaskCompleted(
+            completedSession,
+            runningCount: runningCount,
+            replyToMessageId: replyToFeishuMessageId,
+            bypassDedup: true
+        )
+        showToast(NotchToast(
+            sessionId: completedSession.id,
+            brand: completedSession.brand,
+            kicker: "\(completedSession.brand.displayName) · 飞书远程完成",
+            title: "\(completedSession.project) 远程指令已完成",
+            subtitle: completedSession.step,
+            isAlert: false,
+            terminalApp: completedSession.terminalApp,
+            projectName: completedSession.project,
+            workingDirectory: completedSession.workingDirectory,
+            duration: 5.0
+        ))
     }
 
     var displayedSessions: [AgentSession] {
@@ -92,11 +130,18 @@ final class AgentMonitorStore: ObservableObject {
     // MARK: - Lifecycle
 
     func startServices() {
-        let server = LocalEventServer { [weak self] event in
-            Task { @MainActor in
-                self?.ingestHookEvent(event)
+        let server = LocalEventServer(
+            onEvent: { [weak self] event in
+                Task { @MainActor in
+                    self?.ingestHookEvent(event)
+                }
+            },
+            onApprovalWait: { [weak self] approvalId, event in
+                Task { @MainActor in
+                    self?.ingestApprovalWaitRequest(approvalId: approvalId, event: event)
+                }
             }
-        }
+        )
         server.start()
         self.eventServer = server
 
@@ -135,6 +180,91 @@ final class AgentMonitorStore: ObservableObject {
         }
     }
 
+    /// Resolves a blocking local PermissionRequest / Choice hook from Feishu remote action.
+    func resolvePendingApproval(
+        approvalId: String,
+        behavior: String,
+        message: String? = nil,
+        selectedChoice: String? = nil,
+        completion: (@Sendable (Bool) -> Void)? = nil
+    ) {
+        for (k, var s) in hookSessions where s.approvalId == approvalId {
+            s.approvalId = nil
+            s.waitingKind = nil
+            s.choiceQuestion = nil
+            s.status = (behavior == "allow") ? .running : .paused
+            s.step = (behavior == "allow") ? "飞书已远程放行，继续执行..." : "已在飞书远程拒绝"
+            hookSessions[k] = s
+        }
+        rebuildSessionList()
+        eventServer?.resolveApproval(
+            id: approvalId,
+            behavior: behavior,
+            message: message,
+            selectedChoice: selectedChoice,
+            completion: completion
+        )
+    }
+
+    func ingestApprovalWaitRequest(approvalId: String, event: IncomingHookEvent) {
+        let brand = parseBrand(event.agent)
+        let sessionKey = event.sessionId ?? "\(brand.rawValue)-\(event.cwd ?? "default")"
+        let project = event.project ?? event.cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? brand.displayName
+        let terminal = event.terminal ?? "Terminal"
+
+        var existing = hookSessions[sessionKey] ?? AgentSession(
+            id: "hook-\(sessionKey)",
+            brand: brand,
+            project: project,
+            step: "等待远程审批",
+            progress: 52,
+            startedAt: Date(),
+            lastUpdatedAt: Date(),
+            status: .waiting,
+            terminalApp: terminal,
+            tty: nil,
+            conversationId: event.sessionId,
+            workingDirectory: event.cwd,
+            pid: event.pid,
+            source: "hook",
+            rawSessionId: event.sessionId
+        )
+
+        let msg = event.message ?? event.step ?? "需要你的远程权限审批"
+        existing.lastUpdatedAt = Date()
+        existing.status = .waiting
+        existing.isUnreadCompleted = false
+        existing.step = msg
+        existing.approvalId = approvalId
+        existing.permissionDetail = event.toolInputSummary
+
+        if let qTitle = event.choiceQuestion, let opts = event.choiceOptions, !opts.isEmpty {
+            existing.waitingKind = .choice
+            existing.choiceQuestion = AgentChoiceQuestion(title: qTitle, options: opts)
+        } else {
+            existing.waitingKind = .permission
+            existing.choiceQuestion = nil
+        }
+
+        hookSessions[sessionKey] = existing
+        rebuildSessionList()
+        pushWard.notifyTaskWaiting(existing, reason: msg)
+        feishu.notifyTaskWaiting(existing, reason: msg, runningCount: runningCount)
+        showToast(NotchToast(
+            sessionId: existing.id,
+            brand: brand,
+            kicker: "\(brand.displayName) · \(existing.waitingKind == .choice ? "CHOICE NEEDED" : "PERMISSION")",
+            title: "\(project) \(existing.waitingKind == .choice ? "等你做选择" : "请求权限审批")",
+            subtitle: msg,
+            isAlert: true,
+            terminalApp: existing.terminalApp,
+            tty: existing.tty,
+            projectName: existing.project,
+            workingDirectory: existing.workingDirectory,
+            duration: 6.5
+        ))
+    }
+
     // MARK: - Hook Ingestion (Claude Code, Codex CLI, Custom Scripts)
 
     func ingestHookEvent(_ event: IncomingHookEvent) {
@@ -155,13 +285,18 @@ final class AgentMonitorStore: ObservableObject {
             status: .running,
             terminalApp: terminal,
             tty: nil,
-            conversationId: nil,
+            conversationId: event.sessionId,
             workingDirectory: event.cwd,
             pid: event.pid,
-            source: "hook"
+            source: "hook",
+            rawSessionId: event.sessionId
         )
 
         existing.lastUpdatedAt = Date()
+        if let sid = event.sessionId, !sid.isEmpty {
+            existing.rawSessionId = sid
+            existing.conversationId = sid
+        }
         if !project.isEmpty { existing.project = project }
         if let cwd = event.cwd { existing.workingDirectory = cwd }
         if let term = event.terminal, !term.isEmpty { existing.terminalApp = term }
@@ -181,33 +316,67 @@ final class AgentMonitorStore: ObservableObject {
             unreadCompletedSessions.removeValue(forKey: existing.id)
 
         case "pretooluse":
+            if let sid = event.sessionId { eventServer?.cancelPendingApprovals(forSessionKey: sid) }
             existing.status = .running
             existing.isUnreadCompleted = false
+            existing.waitingKind = nil
+            existing.choiceQuestion = nil
+            existing.approvalId = nil
             let tool = event.toolName ?? event.step ?? "执行操作"
             existing.step = "正在调用 \(tool)..."
             existing.progress = min(92, max(existing.progress + 7, 25))
             unreadCompletedSessions.removeValue(forKey: existing.id)
 
         case "posttooluse":
+            if let sid = event.sessionId { eventServer?.cancelPendingApprovals(forSessionKey: sid) }
             existing.status = .running
             existing.isUnreadCompleted = false
+            existing.waitingKind = nil
+            existing.choiceQuestion = nil
+            existing.approvalId = nil
             let tool = event.toolName ?? event.step ?? "步骤"
             existing.step = "已完成 \(tool)，继续推进..."
             existing.progress = min(95, existing.progress + 6)
             unreadCompletedSessions.removeValue(forKey: existing.id)
 
-        case "notification", "permission", "waiting":
+        case "progress_update", "commentary":
+            existing.status = .running
+            existing.isUnreadCompleted = false
+            let progText = event.replySummary ?? event.message ?? event.step ?? "阶段进展汇报"
+            let firstLine = progText.split(separator: "\n").first.map { String($0.prefix(48)) } ?? "阶段进展汇报"
+            existing.step = firstLine
+            existing.progress = min(92, max(existing.progress + 8, 36))
+            unreadCompletedSessions.removeValue(forKey: existing.id)
+            hookSessions[sessionKey] = existing
+            rebuildSessionList()
+            feishu.notifyProgressUpdate(existing, progressText: progText, runningCount: max(1, runningCount))
+            return
+
+        case "notification", "permission", "permissionrequest", "waiting":
             let msg = event.message ?? event.step ?? "需要你的授权确认"
             existing.status = .waiting
             existing.isUnreadCompleted = false
             existing.step = msg
+            existing.permissionDetail = event.toolInputSummary
+            if let qTitle = event.choiceQuestion, let opts = event.choiceOptions, !opts.isEmpty {
+                existing.waitingKind = .choice
+                existing.choiceQuestion = AgentChoiceQuestion(title: qTitle, options: opts)
+            } else if event.waitingKind == "permission" || eventName == "permissionrequest" {
+                existing.waitingKind = .permission
+                existing.choiceQuestion = nil
+            } else {
+                existing.waitingKind = .generic
+                existing.choiceQuestion = nil
+            }
             hookSessions[sessionKey] = existing
             rebuildSessionList()
+            pushWard.notifyTaskWaiting(existing, reason: msg)
+            feishu.notifyTaskWaiting(existing, reason: msg, runningCount: runningCount)
             showToast(NotchToast(
                 sessionId: existing.id,
                 brand: brand,
                 kicker: "\(brand.displayName) · ACTION REQUIRED",
-                title: "\(project) 等待确认",
+                title: "\(project) \(existing.waitingKind == .choice ? "等待选择" : "等待确认")",
                 subtitle: msg,
                 isAlert: true,
                 terminalApp: existing.terminalApp,
@@ -224,9 +393,16 @@ final class AgentMonitorStore: ObservableObject {
             existing.progress = 100
             let summary = event.message ?? event.step ?? "本轮任务已完成"
             existing.step = summary
+            existing.replySummary = event.replySummary
+            existing.filesSummary = event.filesSummary
+            if let mp = event.mediaPaths, !mp.isEmpty {
+                existing.mediaPaths = mp
+            }
             hookSessions.removeValue(forKey: sessionKey)
             unreadCompletedSessions[existing.id] = existing
             rebuildSessionList()
+            pushWard.notifyTaskCompleted(existing)
+            feishu.notifyTaskCompleted(existing, runningCount: runningCount)
             showToast(NotchToast(
                 sessionId: existing.id,
                 brand: brand,
@@ -289,7 +465,7 @@ final class AgentMonitorStore: ObservableObject {
 
             let status: AgentStatus
             if let matchedSnap {
-                status = (matchedSnap.isActivelyWorking || isBusy) ? .running : .paused
+                status = matchedSnap.isActivelyWorking ? .running : .paused
             } else {
                 status = isBusy ? .running : .paused
             }
@@ -318,23 +494,91 @@ final class AgentMonitorStore: ObservableObject {
 
     private func mergeAgySnapshots(_ snaps: [AgyTranscriptSnapshot]) {
         agyTranscriptSnapshots = snaps
+        let homeFolder = FileManager.default.homeDirectoryForCurrentUser.lastPathComponent
+        var nextActive: [String: AgentSession] = [:]
+
         for snap in snaps {
+            let activeKey = "agy-\(snap.conversationId)"
             let doneKey = "done-agy-\(snap.conversationId)"
-            if snap.isActivelyWorking {
+            let matchedProc = processSessions.values.first(where: {
+                $0.brand == .agy && $0.conversationId == snap.conversationId
+            })
+            let procFolder = matchedProc?.project ?? ""
+            let projectTitle = (!procFolder.isEmpty && procFolder != homeFolder && procFolder != "Antigravity")
+                ? procFolder
+                : snap.projectTitle
+            let terminal = matchedProc?.terminalApp ?? "Terminal"
+
+            if let choice = snap.choiceQuestion {
+                let waitingSession = AgentSession(
+                    id: activeKey,
+                    brand: .agy,
+                    project: projectTitle,
+                    step: snap.stepDescription,
+                    progress: min(90.0, max(35.0, Double(snap.stepCount) * 8.0)),
+                    startedAt: agyActiveSessions[activeKey]?.startedAt ?? matchedProc?.startedAt ?? snap.modifiedAt.addingTimeInterval(-20),
+                    lastUpdatedAt: snap.modifiedAt,
+                    status: .waiting,
+                    terminalApp: terminal,
+                    tty: matchedProc?.tty,
+                    conversationId: snap.conversationId,
+                    workingDirectory: matchedProc?.workingDirectory,
+                    pid: matchedProc?.pid,
+                    source: "agy-transcript",
+                    rawSessionId: snap.conversationId,
+                    waitingKind: .choice,
+                    choiceQuestion: choice
+                )
+                nextActive[activeKey] = waitingSession
+                if snap.justRequestedChoice {
+                    pushWard.notifyTaskWaiting(waitingSession, reason: choice.title)
+                    feishu.notifyTaskWaiting(waitingSession, reason: choice.title, runningCount: nextActive.count)
+                    showToast(NotchToast(
+                        sessionId: activeKey,
+                        brand: .agy,
+                        kicker: "Antigravity · CHOICE NEEDED",
+                        title: "\(projectTitle) 等你做选择",
+                        subtitle: choice.title,
+                        isAlert: true,
+                        terminalApp: terminal,
+                        tty: matchedProc?.tty,
+                        projectName: projectTitle,
+                        workingDirectory: matchedProc?.workingDirectory,
+                        duration: 6.5
+                    ))
+                }
+            } else if snap.isActivelyWorking {
                 unreadCompletedSessions.removeValue(forKey: doneKey)
+                let prev = agyActiveSessions[activeKey]
+                let prog = min(92.0, max(20.0, Double(snap.stepCount) * 8.0))
+                nextActive[activeKey] = AgentSession(
+                    id: activeKey,
+                    brand: .agy,
+                    project: projectTitle,
+                    step: snap.stepDescription,
+                    progress: prog,
+                    startedAt: prev?.startedAt ?? matchedProc?.startedAt ?? snap.modifiedAt.addingTimeInterval(-15),
+                    lastUpdatedAt: snap.modifiedAt,
+                    status: .running,
+                    terminalApp: terminal,
+                    tty: matchedProc?.tty,
+                    conversationId: snap.conversationId,
+                    workingDirectory: matchedProc?.workingDirectory,
+                    pid: matchedProc?.pid,
+                    source: "agy-transcript"
+                )
             } else if snap.justCompleted {
-                let matchedProc = processSessions.values.first(where: {
-                    $0.brand == .agy && $0.conversationId == snap.conversationId
-                })
-                let projectTitle = matchedProc?.project ?? snap.projectTitle
-                let terminal = matchedProc?.terminalApp ?? "Terminal"
+                let firstLine = snap.replySummary?.split(separator: "\n").first.map(String.init)
+                let subtitleStep = (firstLine != nil && !firstLine!.isEmpty)
+                    ? String(firstLine!.prefix(64))
+                    : snap.stepDescription
                 let completedSession = AgentSession(
                     id: doneKey,
                     brand: .agy,
                     project: projectTitle,
-                    step: snap.stepDescription,
+                    step: subtitleStep,
                     progress: 100,
-                    startedAt: matchedProc?.startedAt ?? snap.modifiedAt.addingTimeInterval(-30),
+                    startedAt: agyActiveSessions[activeKey]?.startedAt ?? matchedProc?.startedAt ?? snap.modifiedAt.addingTimeInterval(-30),
                     lastUpdatedAt: snap.modifiedAt,
                     status: .completed,
                     terminalApp: terminal,
@@ -343,16 +587,21 @@ final class AgentMonitorStore: ObservableObject {
                     workingDirectory: matchedProc?.workingDirectory,
                     pid: matchedProc?.pid,
                     source: "unread-done",
-                    isUnreadCompleted: true
+                    isUnreadCompleted: true,
+                    replySummary: snap.replySummary,
+                    rawSessionId: snap.conversationId,
+                    mediaPaths: snap.mediaPaths
                 )
                 unreadCompletedSessions[doneKey] = completedSession
+                pushWard.notifyTaskCompleted(completedSession)
+                feishu.notifyTaskCompleted(completedSession, runningCount: nextActive.count)
 
                 showToast(NotchToast(
                     sessionId: doneKey,
                     brand: .agy,
                     kicker: "Antigravity · COMPLETED",
                     title: "\(projectTitle) 本轮执行完成",
-                    subtitle: "\(snap.stepDescription) · \(terminal)",
+                    subtitle: "\(subtitleStep) · \(terminal)",
                     isAlert: false,
                     terminalApp: terminal,
                     tty: matchedProc?.tty,
@@ -362,6 +611,7 @@ final class AgentMonitorStore: ObservableObject {
                 ))
             }
         }
+        agyActiveSessions = nextActive
         rebuildSessionList()
     }
 
@@ -372,9 +622,46 @@ final class AgentMonitorStore: ObservableObject {
             let doneKey = "done-codex-\(snap.sessionId)"
             let appName = snap.isDesktopApp ? "Codex Desktop" : "Terminal"
 
-            if snap.isRunning {
+            if let choice = snap.choiceQuestion {
+                let waitingSession = AgentSession(
+                    id: key,
+                    brand: .codex,
+                    project: snap.projectTitle,
+                    step: snap.stepDescription,
+                    progress: snap.progress,
+                    startedAt: snap.startedAt,
+                    lastUpdatedAt: snap.modifiedAt,
+                    status: .waiting,
+                    terminalApp: appName,
+                    tty: nil,
+                    conversationId: snap.sessionId,
+                    workingDirectory: snap.cwd,
+                    pid: nil,
+                    source: "codex-rollout",
+                    rawSessionId: snap.codexUUID ?? snap.sessionId,
+                    waitingKind: .choice,
+                    choiceQuestion: choice
+                )
+                next[key] = waitingSession
+                if snap.justRequestedChoice {
+                    pushWard.notifyTaskWaiting(waitingSession, reason: choice.title)
+                    feishu.notifyTaskWaiting(waitingSession, reason: choice.title, runningCount: max(1, next.count))
+                    showToast(NotchToast(
+                        sessionId: key,
+                        brand: .codex,
+                        kicker: "Codex · CHOICE NEEDED",
+                        title: "\(snap.projectTitle) 等你做选择",
+                        subtitle: choice.title,
+                        isAlert: true,
+                        terminalApp: appName,
+                        projectName: snap.projectTitle,
+                        workingDirectory: snap.cwd,
+                        duration: 6.5
+                    ))
+                }
+            } else if snap.isRunning || snap.justReportedProgress {
                 unreadCompletedSessions.removeValue(forKey: doneKey)
-                next[key] = AgentSession(
+                let activeSession = AgentSession(
                     id: key,
                     brand: .codex,
                     project: snap.projectTitle,
@@ -388,40 +675,61 @@ final class AgentMonitorStore: ObservableObject {
                     conversationId: snap.sessionId,
                     workingDirectory: snap.cwd,
                     pid: nil,
-                    source: "codex-rollout"
+                    source: "codex-rollout",
+                    rawSessionId: snap.codexUUID ?? snap.sessionId
                 )
+                if snap.isRunning {
+                    next[key] = activeSession
+                }
+                if snap.justReportedProgress, let progText = snap.progressReportText {
+                    feishu.notifyProgressUpdate(activeSession, progressText: progText, runningCount: max(1, next.count))
+                }
             } else if snap.justCompleted {
-                let completedSession = AgentSession(
-                    id: doneKey,
-                    brand: .codex,
-                    project: snap.projectTitle,
-                    step: "本轮任务已完成 · 点击查看",
-                    progress: 100,
-                    startedAt: snap.startedAt,
-                    lastUpdatedAt: snap.modifiedAt,
-                    status: .completed,
-                    terminalApp: appName,
-                    tty: nil,
-                    conversationId: snap.sessionId,
-                    workingDirectory: snap.cwd,
-                    pid: nil,
-                    source: "unread-done",
-                    isUnreadCompleted: true
-                )
-                unreadCompletedSessions[doneKey] = completedSession
+                let recentHookDone = unreadCompletedSessions.values.contains { s in
+                    s.brand == .codex &&
+                    s.id.hasPrefix("hook-") &&
+                    Date().timeIntervalSince(s.lastUpdatedAt) < 15 &&
+                    ((snap.cwd != nil && s.workingDirectory == snap.cwd) || s.project == snap.projectTitle)
+                }
+                if !recentHookDone {
+                    let firstLine = snap.replySummary?.split(separator: "\n").first.map { String($0.prefix(64)) }
+                    let completedSession = AgentSession(
+                        id: doneKey,
+                        brand: .codex,
+                        project: snap.projectTitle,
+                        step: firstLine ?? "本轮任务已完成 · 点击查看",
+                        progress: 100,
+                        startedAt: snap.startedAt,
+                        lastUpdatedAt: snap.modifiedAt,
+                        status: .completed,
+                        terminalApp: appName,
+                        tty: nil,
+                        conversationId: snap.sessionId,
+                        workingDirectory: snap.cwd,
+                        pid: nil,
+                        source: "unread-done",
+                        isUnreadCompleted: true,
+                        replySummary: snap.replySummary,
+                        rawSessionId: snap.codexUUID ?? snap.sessionId,
+                        mediaPaths: snap.mediaPaths
+                    )
+                    unreadCompletedSessions[doneKey] = completedSession
+                    pushWard.notifyTaskCompleted(completedSession)
+                    feishu.notifyTaskCompleted(completedSession, runningCount: next.count)
 
-                showToast(NotchToast(
-                    sessionId: doneKey,
-                    brand: .codex,
-                    kicker: "Codex · COMPLETED",
-                    title: "\(snap.projectTitle) 已完成",
-                    subtitle: "用时 \(completedSession.elapsedFormatted) · 点击切回 Codex 查看",
-                    isAlert: false,
-                    terminalApp: appName,
-                    projectName: snap.projectTitle,
-                    workingDirectory: snap.cwd,
-                    duration: 5.0
-                ))
+                    showToast(NotchToast(
+                        sessionId: doneKey,
+                        brand: .codex,
+                        kicker: "Codex · COMPLETED",
+                        title: "\(snap.projectTitle) 已完成",
+                        subtitle: "用时 \(completedSession.elapsedFormatted) · \(firstLine ?? "点击切回 Codex 查看")",
+                        isAlert: false,
+                        terminalApp: appName,
+                        projectName: snap.projectTitle,
+                        workingDirectory: snap.cwd,
+                        duration: 5.0
+                    ))
+                }
             }
         }
         codexRolloutSessions = next
@@ -437,7 +745,7 @@ final class AgentMonitorStore: ObservableObject {
         // Only surface actively running, waiting, or unread-completed sessions
         var merged: [AgentSession] = hookSessions.values.filter { $0.status == .running || $0.status == .waiting }
 
-        for codexSession in codexRolloutSessions.values where codexSession.status == .running {
+        for codexSession in codexRolloutSessions.values where codexSession.status == .running || codexSession.status == .waiting {
             let duplicate = merged.contains { hs in
                 hs.brand == .codex &&
                 (hs.workingDirectory == codexSession.workingDirectory || hs.project == codexSession.project)
@@ -447,10 +755,19 @@ final class AgentMonitorStore: ObservableObject {
             }
         }
 
+        for agySession in agyActiveSessions.values where agySession.status == .running || agySession.status == .waiting {
+            merged.append(agySession)
+        }
+
         for procSession in processSessions.values where procSession.status == .running || procSession.status == .waiting {
             if let cid = procSession.conversationId {
                 unreadCompletedSessions.removeValue(forKey: "done-agy-\(cid)")
             }
+            let duplicateOfAgy = procSession.brand == .agy && merged.contains {
+                $0.brand == .agy && ($0.conversationId == procSession.conversationId || $0.pid == procSession.pid)
+            }
+            if duplicateOfAgy { continue }
+
             let duplicateOfHook = merged.contains { hs in
                 hs.source == "hook" &&
                 hs.brand == procSession.brand &&
@@ -487,6 +804,9 @@ final class AgentMonitorStore: ObservableObject {
 
         sessions = merged
         syncIdleSleepPhase()
+        if !demoModeEnabled {
+            pushWard.scheduleSync(sessions: merged, hooksInstalled: hooksInstalled)
+        }
     }
 
     func markSessionRead(_ session: AgentSession) {
