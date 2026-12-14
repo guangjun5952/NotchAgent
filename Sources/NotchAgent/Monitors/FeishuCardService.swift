@@ -36,7 +36,7 @@ struct FeishuConfig: Codable {
         notifyOnComplete: Bool = true,
         notifyOnProgress: Bool = true,
         notifyOnWaiting: Bool = true,
-        animatedHUD: Bool = true,
+        animatedHUD: Bool = false,
         attachResultMedia: Bool = true,
         bidirectionalReply: Bool = true
     ) {
@@ -61,7 +61,7 @@ struct FeishuConfig: Codable {
         self.notifyOnComplete = try c.decodeIfPresent(Bool.self, forKey: .notifyOnComplete) ?? true
         self.notifyOnProgress = try c.decodeIfPresent(Bool.self, forKey: .notifyOnProgress) ?? true
         self.notifyOnWaiting = try c.decodeIfPresent(Bool.self, forKey: .notifyOnWaiting) ?? true
-        self.animatedHUD = try c.decodeIfPresent(Bool.self, forKey: .animatedHUD) ?? true
+        self.animatedHUD = try c.decodeIfPresent(Bool.self, forKey: .animatedHUD) ?? false
         self.attachResultMedia = try c.decodeIfPresent(Bool.self, forKey: .attachResultMedia) ?? true
         self.bidirectionalReply = try c.decodeIfPresent(Bool.self, forKey: .bidirectionalReply) ?? true
     }
@@ -766,9 +766,9 @@ final class FeishuCardService: ObservableObject {
             videoAttachments: preparedVideos
         )
         let fallback1 = buildFallbackCardV1(
-            title: "✅ [\(session.brand.shortTag)] \(session.project) 已完成",
+            title: "🟢 搞定｜\(session.brand.compactLabel)·\(Self.compactProjectTitle(session.project, maxChars: 14))",
             color: FeishuBrandTheme.forBrand(session.brand).headerTemplate,
-            markdown: "**\(session.brand.displayName)** · 用时 \(session.elapsedFormatted)\n\n\(Self.escapeCardMarkdown(session.replySummary ?? session.step))"
+            markdown: "**\(session.brand.compactLabel)** · \(session.elapsedFormatted)\n\n\(Self.escapeCardMarkdown(Self.distillCardBody(session.replySummary ?? session.step).concise))"
         )
 
         let sentIds = await deliverCard(
@@ -811,9 +811,9 @@ final class FeishuCardService: ObservableObject {
             animatedBannerKey: bannerKey
         )
         let fallback1 = buildFallbackCardV1(
-            title: "⏳ [\(session.brand.shortTag)] \(session.project) · 阶段进展（仍在运行）",
+            title: "⏳ \(max(12, min(95, Int(session.progress.rounded()))))%｜\(session.brand.compactLabel)·\(Self.compactProjectTitle(session.project, maxChars: 14))",
             color: "blue",
-            markdown: "**\(session.brand.displayName)** · 任务仍在运行中（\(Int(session.progress))%）\n\n\(Self.escapeCardMarkdown(progressText))"
+            markdown: "**\(session.brand.compactLabel)** · 进行中\n\n\(Self.escapeCardMarkdown(Self.distillCardBody(progressText, maxChars: 140).concise))"
         )
 
         let sentIds = await deliverCard(cardV2: card2, fallbackV1: fallback1, replyToMessageId: nil)
@@ -841,12 +841,13 @@ final class FeishuCardService: ObservableObject {
             brandIconKey: iconKey,
             animatedBannerKey: bannerKey
         )
-        let titlePrefix = session.waitingKind == .choice ? "🤔" : "🛡️"
-        let titleSuffix = session.waitingKind == .choice ? "等待你的选择" : "权限审批"
+        let isChoice = session.waitingKind == .choice
+        let isPermission = session.waitingKind == .permission
+        let actionBadge = isChoice ? "🟡 选方案" : (isPermission ? "🔴 放行？" : "🟠 待确认")
         let fallback1 = buildFallbackCardV1(
-            title: "\(titlePrefix) [\(session.brand.shortTag)] \(session.project) · \(titleSuffix)",
-            color: session.waitingKind == .choice ? "orange" : "red",
-            markdown: "**\(session.brand.displayName)**\n\n\(Self.escapeCardMarkdown(reason))"
+            title: "\(actionBadge)｜\(session.brand.compactLabel)·\(Self.compactProjectTitle(session.project, maxChars: 14))",
+            color: isChoice ? "orange" : "red",
+            markdown: "**\(session.brand.compactLabel)**\n\n\(Self.escapeCardMarkdown(Self.distillCardBody(reason, maxChars: 160).concise))"
         )
         let sentIds = await deliverCard(cardV2: card2, fallbackV1: fallback1, replyToMessageId: nil)
         if let msgId = sentIds.messageId {
@@ -1039,7 +1040,7 @@ final class FeishuCardService: ObservableObject {
         }
     }
 
-    // MARK: - Card 2.0 Builders (Per-Agent Theme + Live HUD + Rich Media + Reply Controls)
+    // MARK: - Card 2.0 Builders (Minimal High-Signal Cards + Crisp Lock-Screen Summaries)
 
     private func buildCompletedCardV2(
         session: AgentSession,
@@ -1050,6 +1051,9 @@ final class FeishuCardService: ObservableObject {
         videoAttachments: [PreparedVideoAttachment]
     ) -> [String: Any] {
         let theme = FeishuBrandTheme.forBrand(session.brand)
+        let brandLabel = session.brand.compactLabel
+        let cardTitle = Self.compactProjectTitle(session.project, maxChars: 18)
+        let summaryProj = Self.compactProjectTitle(session.project, maxChars: 10)
 
         let rawReply: String
         if let r = session.replySummary?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
@@ -1057,67 +1061,48 @@ final class FeishuCardService: ObservableObject {
         } else if !session.step.isEmpty && session.step != "本轮任务已完成" {
             rawReply = session.step
         } else {
-            rawReply = "\(session.brand.displayName) 已完成本轮任务。"
+            rawReply = "本轮任务已完成。"
         }
 
-        let briefLimit = 440
-        let isLongReply = rawReply.count > briefLimit
-        let briefText = isLongReply ? String(rawReply.prefix(briefLimit)) + "…" : rawReply
-        let escapedBrief = Self.escapeCardMarkdown(briefText)
-        let queueLabel = runningCount > 0 ? "\(runningCount) 运行中" : "全部空闲"
+        let distilled = Self.distillCardBody(rawReply, maxChars: 160, maxBullets: 3)
+        let changedFiles = Self.parseChangedFiles(session.filesSummary)
+        let previewText = Self.extractNotificationPreview(rawReply, maxChars: 28)
+
+        var subtitleParts: [String] = [brandLabel, session.elapsedFormatted]
+        if !changedFiles.isEmpty {
+            subtitleParts.append("改 \(changedFiles.count) 文件")
+        }
+        if runningCount > 0 {
+            subtitleParts.append("另有 \(runningCount) 运行中")
+        }
 
         var bodyElements: [[String: Any]] = []
 
-        // 1. Live Animated NotchAgent Hardware Cartridge HUD
+        // Optional animated HUD banner (off by default for clean compact cards)
         if let animatedBannerKey {
             bodyElements.append([
                 "tag": "img",
                 "img_key": animatedBannerKey,
                 "scale_type": "fit_horizontal",
-                "corner_radius": "11px",
+                "corner_radius": "10px",
                 "preview": false,
-                "alt": [
-                    "tag": "plain_text",
-                    "content": "\(session.brand.displayName) Live Cartridge HUD"
-                ]
+                "alt": ["tag": "plain_text", "content": "\(brandLabel) HUD"]
             ])
         }
 
-        // 2. Brand-Tinted 3-Column Telemetry Strip
-        bodyElements.append([
-            "tag": "column_set",
-            "flex_mode": "none",
-            "horizontal_spacing": "10px",
-            "background_style": "brand-surface",
-            "columns": [
-                makeMetaColumn(
-                    label: "AGENT 引擎",
-                    valueMarkdown: "**<font color='\(theme.accentFontColor)'>\(Self.escapeCardMarkdown(session.brand.displayName))</font>**"
-                ),
-                makeMetaColumn(
-                    label: "执行耗时",
-                    valueMarkdown: "**\(session.elapsedFormatted)**"
-                ),
-                makeMetaColumn(
-                    label: "后台队列",
-                    valueMarkdown: "**\(queueLabel)**"
-                )
-            ]
-        ])
-
-        // 3. Primary Focus — AI Reply Summary
+        // 1. Distilled core conclusion & key takeaways
         bodyElements.append([
             "tag": "markdown",
-            "content": "**AI 回复摘要**\n\(escapedBrief)"
+            "content": Self.escapeCardMarkdown(distilled.concise)
         ])
 
-        // 4. Generated Output Images & Video Poster Previews
+        // 2. Output images & video previews (only rendered when artifacts exist)
         if !resultImages.isEmpty {
             let namesLabel = resultImages.map { Self.escapeCardMarkdown($0.name) }.joined(separator: " · ")
             bodyElements.append([
                 "tag": "markdown",
                 "text_size": "notation",
-                "content": "<font color='grey'>🖼️ 产出画面（点击可放大查看原图）：\(namesLabel)</font>"
+                "content": "<font color='grey'>🖼️ \(namesLabel)</font>"
             ])
 
             if resultImages.count == 1 {
@@ -1149,7 +1134,7 @@ final class FeishuCardService: ObservableObject {
             bodyElements.append([
                 "tag": "markdown",
                 "text_size": "notation",
-                "content": "<font color='\(theme.accentFontColor)'>🎬 产出视频：\(Self.escapeCardMarkdown(vid.fileName))</font> <font color='grey'>（完整可播放视频已紧随本卡下方发出）</font>"
+                "content": "<font color='\(theme.accentFontColor)'>🎬 \(Self.escapeCardMarkdown(vid.fileName))</font> <font color='grey'>（视频紧随下方）</font>"
             ])
             if let posterKey = vid.posterImageKey {
                 bodyElements.append([
@@ -1163,41 +1148,36 @@ final class FeishuCardService: ObservableObject {
             }
         }
 
-        // 5. Collapsible Inspector for Changed Files / Long Output / Directory
-        var extraLines: [String] = []
-        if isLongReply {
-            extraLines.append("**完整回复输出**\n\(Self.escapeCardMarkdown(rawReply))")
-        }
-        if let files = session.filesSummary, !files.isEmpty {
-            extraLines.append("**\(Self.escapeCardMarkdown(files))**")
-        }
-        if let cwd = session.workingDirectory, !cwd.isEmpty {
-            extraLines.append("<font color='grey'>工作目录：\(Self.escapeCardMarkdown(cwd))</font>")
+        // 3. Compact one-line changed files note
+        if !changedFiles.isEmpty {
+            let shown = changedFiles.prefix(3).map { Self.escapeCardMarkdown($0) }.joined(separator: ", ")
+            let suffix = changedFiles.count > 3 ? " 等 \(changedFiles.count) 个" : ""
+            bodyElements.append([
+                "tag": "markdown",
+                "text_size": "notation",
+                "content": "<font color='grey'>📄 改动：\(shown)\(suffix)</font>"
+            ])
         }
 
-        if !extraLines.isEmpty {
-            let panelTitle: String
-            if isLongReply {
-                panelTitle = "展开完整回复与文件改动明细"
-            } else if let files = session.filesSummary, !files.isEmpty {
-                panelTitle = Self.escapeCardMarkdown(files)
-            } else {
-                panelTitle = "查看终端与工作目录"
+        // 4. Collapsible full output (only when reply was actually trimmed)
+        if distilled.wasTruncated {
+            var fullParts: [String] = [Self.escapeCardMarkdown(rawReply)]
+            if let cwd = session.workingDirectory, !cwd.isEmpty {
+                fullParts.append("<font color='grey'>目录：\(Self.escapeCardMarkdown(cwd))</font>")
             }
-
             bodyElements.append([
                 "tag": "collapsible_panel",
                 "expanded": false,
                 "background_color": "grey-50",
-                "padding": "8px 12px 8px 12px",
+                "padding": "6px 10px 6px 10px",
                 "header": [
                     "title": [
                         "tag": "plain_text",
-                        "content": String(panelTitle.prefix(46))
+                        "content": "展开全文（共 \(distilled.totalChars) 字）"
                     ],
                     "icon": [
                         "tag": "standard_icon",
-                        "token": "info_outlined",
+                        "token": "down-small-ccm_outlined",
                         "color": "grey"
                     ],
                     "icon_position": "right",
@@ -1207,65 +1187,19 @@ final class FeishuCardService: ObservableObject {
                     [
                         "tag": "markdown",
                         "text_size": "notation",
-                        "content": extraLines.joined(separator: "\n\n")
+                        "content": fullParts.joined(separator: "\n\n")
                     ]
                 ]
             ])
         }
 
-        // 6. Interactive Follow-up Footer (Inline Form when card.action.trigger active + Direct Chat Reply Hint)
+        // 5. Subtle one-line reply hint (replaces bulky inline form)
         if config.bidirectionalReply && !isWebhookMode {
-            if isCardCallbackSubscribed {
-                bodyElements.append([
-                    "tag": "form",
-                    "name": "agent_followup_form",
-                    "vertical_spacing": "8px",
-                    "elements": [
-                        [
-                            "tag": "input",
-                            "name": "followup_prompt",
-                            "width": "fill",
-                            "required": true,
-                            "placeholder": [
-                                "tag": "plain_text",
-                                "content": "继续吩咐 \(session.brand.displayName)（如：把字号调大一点再导出一版）…"
-                            ]
-                        ],
-                        [
-                            "tag": "button",
-                            "name": "submit_followup",
-                            "type": "primary_filled",
-                            "width": "fill",
-                            "form_action_type": "submit",
-                            "text": [
-                                "tag": "plain_text",
-                                "content": "▶ 发送给 \(session.brand.displayName) 继续执行"
-                            ]
-                        ]
-                    ]
-                ])
-            } else {
-                bodyElements.append([
-                    "tag": "column_set",
-                    "flex_mode": "none",
-                    "background_style": "grey-50",
-                    "columns": [
-                        [
-                            "tag": "column",
-                            "width": "weighted",
-                            "weight": 1,
-                            "padding": "7px 10px 7px 10px",
-                            "elements": [
-                                [
-                                    "tag": "markdown",
-                                    "text_size": "notation",
-                                    "content": "<font color='grey'>💬 左滑本卡「回复」（或直接在下方打字），即可直接指挥该 \(Self.escapeCardMarkdown(session.brand.displayName)) 会话继续操作</font>"
-                                ]
-                            ]
-                        ]
-                    ]
-                ])
-            }
+            bodyElements.append([
+                "tag": "markdown",
+                "text_size": "notation",
+                "content": "<font color='grey'>↩ 回复此消息可继续指挥 \(Self.escapeCardMarkdown(brandLabel))</font>"
+            ])
         }
 
         let headerIcon: [String: Any] = if let brandIconKey {
@@ -1274,51 +1208,45 @@ final class FeishuCardService: ObservableObject {
             ["tag": "standard_icon", "token": "ai-common_colorful"]
         }
 
+        let summaryLine = Self.formatSummaryLine(
+            badge: "🟢 搞定",
+            brand: brandLabel,
+            project: summaryProj,
+            detail: previewText
+        )
+
         return [
             "schema": "2.0",
             "config": [
                 "update_multi": true,
                 "width_mode": "default",
                 "summary": [
-                    "content": "✅ [\(session.brand.shortTag)] \(session.project) · \(String(rawReply.prefix(40)).replacingOccurrences(of: "\n", with: " "))"
-                ],
-                "style": [
-                    "color": [
-                        "brand-surface": [
-                            "light_mode": theme.surfaceLightRGBA,
-                            "dark_mode": theme.surfaceDarkRGBA
-                        ]
-                    ]
+                    "content": summaryLine
                 ]
             ],
             "header": [
                 "title": [
                     "tag": "plain_text",
-                    "content": "\(session.project) · 任务完成"
+                    "content": cardTitle
                 ],
                 "subtitle": [
                     "tag": "plain_text",
-                    "content": "\(theme.subtitleEdition) · \(session.terminalApp)"
+                    "content": subtitleParts.joined(separator: " · ")
                 ],
                 "template": theme.headerTemplate,
                 "icon": headerIcon,
                 "text_tag_list": [
                     [
                         "tag": "text_tag",
-                        "text": ["tag": "plain_text", "content": session.brand.shortTag],
+                        "text": ["tag": "plain_text", "content": "已完成"],
                         "color": theme.primaryTagColor
-                    ],
-                    [
-                        "tag": "text_tag",
-                        "text": ["tag": "plain_text", "content": "✓ \(session.elapsedFormatted)"],
-                        "color": theme.secondaryTagColor
                     ]
                 ]
             ],
             "body": [
                 "direction": "vertical",
-                "padding": "12px 12px 18px 12px",
-                "vertical_spacing": "12px",
+                "padding": "10px 12px 12px 12px",
+                "vertical_spacing": "8px",
                 "elements": bodyElements
             ]
         ]
@@ -1331,10 +1259,14 @@ final class FeishuCardService: ObservableObject {
         brandIconKey: String?,
         animatedBannerKey: String?
     ) -> [String: Any] {
-        let theme = FeishuBrandTheme.forBrand(session.brand)
-        let cleanText = progressText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let brief = cleanText.count > 480 ? String(cleanText.prefix(480)) + "…" : cleanText
+        let brandLabel = session.brand.compactLabel
+        let cardTitle = Self.compactProjectTitle(session.project, maxChars: 18)
+        let summaryProj = Self.compactProjectTitle(session.project, maxChars: 10)
         let pct = max(12, min(95, Int(session.progress.rounded())))
+
+        let cleanText = progressText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let distilled = Self.distillCardBody(cleanText, maxChars: 140, maxBullets: 3)
+        let previewText = Self.extractNotificationPreview(cleanText, maxChars: 26)
 
         var bodyElements: [[String: Any]] = []
         if let animatedBannerKey {
@@ -1342,49 +1274,38 @@ final class FeishuCardService: ObservableObject {
                 "tag": "img",
                 "img_key": animatedBannerKey,
                 "scale_type": "fit_horizontal",
-                "corner_radius": "11px",
+                "corner_radius": "10px",
                 "preview": false,
-                "alt": ["tag": "plain_text", "content": "\(session.brand.displayName) In Progress HUD"]
+                "alt": ["tag": "plain_text", "content": "\(brandLabel) HUD"]
             ])
         }
 
         bodyElements.append([
-            "tag": "column_set",
-            "flex_mode": "none",
-            "horizontal_spacing": "10px",
-            "background_style": "brand-surface",
-            "columns": [
-                makeMetaColumn(label: "当前状态", valueMarkdown: "**<font color='blue-600'>持续执行中</font>**"),
-                makeMetaColumn(label: "阶段进度", valueMarkdown: "**\(pct)%**"),
-                makeMetaColumn(label: "已用时间", valueMarkdown: "**\(session.elapsedFormatted)**")
-            ]
-        ])
-
-        bodyElements.append([
             "tag": "markdown",
-            "content": "**阶段进展汇报（任务尚未结束）**\n\(Self.escapeCardMarkdown(brief))"
+            "content": Self.escapeCardMarkdown(distilled.concise)
         ])
 
-        bodyElements.append([
-            "tag": "column_set",
-            "flex_mode": "none",
-            "background_style": "grey-50",
-            "columns": [
-                [
-                    "tag": "column",
-                    "width": "weighted",
-                    "weight": 1,
-                    "padding": "7px 10px 7px 10px",
-                    "elements": [
-                        [
-                            "tag": "markdown",
-                            "text_size": "notation",
-                            "content": "<font color='grey'>⏳ 这是 \(Self.escapeCardMarkdown(session.brand.displayName)) 在执行中途发回的阶段汇报，全部跑完后会自动发送「任务完成」卡片</font>"
-                        ]
+        if distilled.wasTruncated {
+            bodyElements.append([
+                "tag": "collapsible_panel",
+                "expanded": false,
+                "background_color": "grey-50",
+                "padding": "6px 10px 6px 10px",
+                "header": [
+                    "title": ["tag": "plain_text", "content": "展开详细进展（共 \(distilled.totalChars) 字）"],
+                    "icon": ["tag": "standard_icon", "token": "down-small-ccm_outlined", "color": "grey"],
+                    "icon_position": "right",
+                    "icon_expanded_angle": 180
+                ],
+                "elements": [
+                    [
+                        "tag": "markdown",
+                        "text_size": "notation",
+                        "content": Self.escapeCardMarkdown(cleanText)
                     ]
                 ]
-            ]
-        ])
+            ])
+        }
 
         let headerIcon: [String: Any] = if let brandIconKey {
             ["tag": "custom_icon", "img_key": brandIconKey]
@@ -1392,26 +1313,25 @@ final class FeishuCardService: ObservableObject {
             ["tag": "standard_icon", "token": "ai-common_colorful"]
         }
 
+        let summaryLine = Self.formatSummaryLine(
+            badge: "⏳ \(pct)%",
+            brand: brandLabel,
+            project: summaryProj,
+            detail: previewText
+        )
+
         return [
             "schema": "2.0",
             "config": [
                 "update_multi": true,
                 "width_mode": "default",
                 "summary": [
-                    "content": "⏳ [\(session.brand.shortTag)] \(session.project) 阶段进展：\(String(cleanText.prefix(36)).replacingOccurrences(of: "\n", with: " "))"
-                ],
-                "style": [
-                    "color": [
-                        "brand-surface": [
-                            "light_mode": theme.surfaceLightRGBA,
-                            "dark_mode": theme.surfaceDarkRGBA
-                        ]
-                    ]
+                    "content": summaryLine
                 ]
             ],
             "header": [
-                "title": ["tag": "plain_text", "content": "\(session.project) · 阶段进展"],
-                "subtitle": ["tag": "plain_text", "content": "\(session.brand.displayName) 正在继续运行 · \(session.terminalApp)"],
+                "title": ["tag": "plain_text", "content": cardTitle],
+                "subtitle": ["tag": "plain_text", "content": "\(brandLabel) · 进行中 \(pct)% · \(session.elapsedFormatted)"],
                 "template": "blue",
                 "icon": headerIcon,
                 "text_tag_list": [
@@ -1419,18 +1339,13 @@ final class FeishuCardService: ObservableObject {
                         "tag": "text_tag",
                         "text": ["tag": "plain_text", "content": "进行中"],
                         "color": "blue"
-                    ],
-                    [
-                        "tag": "text_tag",
-                        "text": ["tag": "plain_text", "content": "阶段汇报"],
-                        "color": "wathet"
                     ]
                 ]
             ],
             "body": [
                 "direction": "vertical",
-                "padding": "12px 12px 18px 12px",
-                "vertical_spacing": "12px",
+                "padding": "10px 12px 12px 12px",
+                "vertical_spacing": "8px",
                 "elements": bodyElements
             ]
         ]
@@ -1451,11 +1366,13 @@ final class FeishuCardService: ObservableObject {
             accentFontColor: "orange-600",
             surfaceLightRGBA: "rgba(245,158,11,0.09)",
             surfaceDarkRGBA: "rgba(245,158,11,0.18)",
-            subtitleEdition: "CHOICE REQUIRED"
+            subtitleEdition: "CHOICE"
         ) : FeishuBrandTheme.alertTheme
 
+        let brandLabel = session.brand.compactLabel
+        let cardTitle = Self.compactProjectTitle(session.project, maxChars: 18)
+        let summaryProj = Self.compactProjectTitle(session.project, maxChars: 10)
         let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayReason = Self.escapeCardMarkdown(cleanReason.isEmpty ? "任务正在等待你的终端确认或输入。" : cleanReason)
 
         var bodyElements: [[String: Any]] = []
 
@@ -1464,87 +1381,69 @@ final class FeishuCardService: ObservableObject {
                 "tag": "img",
                 "img_key": animatedBannerKey,
                 "scale_type": "fit_horizontal",
-                "corner_radius": "11px",
+                "corner_radius": "10px",
                 "preview": false,
-                "alt": [
-                    "tag": "plain_text",
-                    "content": "\(session.brand.displayName) Action Required HUD"
-                ]
+                "alt": ["tag": "plain_text", "content": "\(brandLabel) HUD"]
             ])
         }
 
-        bodyElements.append([
-            "tag": "column_set",
-            "flex_mode": "none",
-            "horizontal_spacing": "10px",
-            "background_style": "brand-surface",
-            "columns": [
-                makeMetaColumn(label: "AGENT 引擎", valueMarkdown: "**<font color='\(theme.accentFontColor)'>\(Self.escapeCardMarkdown(session.brand.displayName))</font>**"),
-                makeMetaColumn(label: "等待类型", valueMarkdown: "**\(isChoice ? "方案选择" : (isPermission ? "电脑权限审批" : "人工确认"))**"),
-                makeMetaColumn(label: "所在终端", valueMarkdown: "**\(Self.escapeCardMarkdown(session.terminalApp))**")
-            ]
-        ])
-
+        let summaryDetailSource: String
         if isChoice, let choice = session.choiceQuestion {
-            let numEmojis = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"]
-            let optionLines = choice.options.enumerated().map { idx, opt in
-                let badge = idx < numEmojis.count ? numEmojis[idx] : "\(idx + 1)."
-                return "\(badge) **\(Self.escapeCardMarkdown(opt))**"
-            }.joined(separator: "\n")
+            summaryDetailSource = choice.title.isEmpty ? cleanReason : choice.title
+            let cleanQuestion = Self.distillCardBody(choice.title.isEmpty ? cleanReason : choice.title, maxChars: 120, maxBullets: 2).concise
+            let showButtons = config.bidirectionalReply && !isWebhookMode && isCardCallbackSubscribed
 
-            bodyElements.append([
-                "tag": "markdown",
-                "content": "**需要你做选择**\n\(Self.escapeCardMarkdown(choice.title))\n\n\(optionLines)"
-            ])
+            if showButtons {
+                bodyElements.append([
+                    "tag": "markdown",
+                    "content": Self.escapeCardMarkdown(cleanQuestion)
+                ])
+                for (idx, opt) in choice.options.enumerated() {
+                    let shortLabel = opt.count > 28 ? String(opt.prefix(28)) + "…" : opt
+                    var cbVal: [String: Any] = [
+                        "action": "select_choice",
+                        "choice_index": idx,
+                        "choice_text": opt
+                    ]
+                    if let aprId = session.approvalId { cbVal["approval_id"] = aprId }
+                    bodyElements.append([
+                        "tag": "button",
+                        "type": idx == 0 ? "primary_filled" : "default",
+                        "width": "fill",
+                        "text": ["tag": "plain_text", "content": "\(idx + 1). \(shortLabel)"],
+                        "behaviors": [
+                            ["type": "callback", "value": cbVal]
+                        ]
+                    ])
+                }
+            } else {
+                let optionLines = choice.options.enumerated().map { idx, opt in
+                    "\(idx + 1). **\(Self.escapeCardMarkdown(opt))**"
+                }.joined(separator: "\n")
+                bodyElements.append([
+                    "tag": "markdown",
+                    "content": "\(Self.escapeCardMarkdown(cleanQuestion))\n\n\(optionLines)"
+                ])
+            }
 
             if config.bidirectionalReply && !isWebhookMode {
-                if isCardCallbackSubscribed {
-                    for (idx, opt) in choice.options.enumerated() {
-                        let shortLabel = opt.count > 26 ? String(opt.prefix(26)) + "…" : opt
-                        var cbVal: [String: Any] = [
-                            "action": "select_choice",
-                            "choice_index": idx,
-                            "choice_text": opt
-                        ]
-                        if let aprId = session.approvalId { cbVal["approval_id"] = aprId }
-                        bodyElements.append([
-                            "tag": "button",
-                            "type": idx == 0 ? "primary_filled" : "default",
-                            "width": "fill",
-                            "text": ["tag": "plain_text", "content": "\(idx + 1). \(shortLabel)"],
-                            "behaviors": [
-                                ["type": "callback", "value": cbVal]
-                            ]
-                        ])
-                    }
-                }
                 bodyElements.append([
-                    "tag": "column_set",
-                    "flex_mode": "none",
-                    "background_style": "grey-50",
-                    "columns": [
-                        [
-                            "tag": "column",
-                            "width": "weighted",
-                            "weight": 1,
-                            "padding": "7px 10px 7px 10px",
-                            "elements": [
-                                [
-                                    "tag": "markdown",
-                                    "text_size": "notation",
-                                    "content": "<font color='grey'>💬 \(isCardCallbackSubscribed ? "直接点上方选项按钮，或" : "")左滑本卡回复数字 1 / 2（也可直接回复你的想法），即可立刻回传给 \(Self.escapeCardMarkdown(session.brand.displayName)) 继续执行</font>"
-                                ]
-                            ]
-                        ]
-                    ]
+                    "tag": "markdown",
+                    "text_size": "notation",
+                    "content": "<font color='grey'>↩ \(showButtons ? "点按钮或" : "")回复序号 / 想法即可继续</font>"
                 ])
             }
         } else {
+            let fallbackReason = cleanReason.isEmpty ? "等待你的确认或输入" : cleanReason
+            summaryDetailSource = (session.permissionDetail?.isEmpty == false) ? session.permissionDetail! : fallbackReason
+            let conciseReason = Self.distillCardBody(fallbackReason, maxChars: 140, maxBullets: 2).concise
+
             let detailBlock: String
-            if let permDetail = session.permissionDetail, !permDetail.isEmpty {
-                detailBlock = "**待你审批的电脑操作**\n\(displayReason)\n```\n\(Self.escapeCardMarkdown(String(permDetail.prefix(320))))\n```"
+            if let permDetail = session.permissionDetail?.trimmingCharacters(in: .whitespacesAndNewlines), !permDetail.isEmpty {
+                let clipped = permDetail.count > 220 ? String(permDetail.prefix(220)) + "…" : permDetail
+                detailBlock = "\(Self.escapeCardMarkdown(conciseReason))\n```\n\(Self.escapeCardMarkdown(clipped))\n```"
             } else {
-                detailBlock = "**待你审批的电脑操作**\n\(displayReason)"
+                detailBlock = Self.escapeCardMarkdown(conciseReason)
             }
             bodyElements.append([
                 "tag": "markdown",
@@ -1562,7 +1461,7 @@ final class FeishuCardService: ObservableObject {
                     bodyElements.append([
                         "tag": "column_set",
                         "flex_mode": "none",
-                        "horizontal_spacing": "10px",
+                        "horizontal_spacing": "8px",
                         "columns": [
                             [
                                 "tag": "column",
@@ -1573,7 +1472,7 @@ final class FeishuCardService: ObservableObject {
                                         "tag": "button",
                                         "type": "primary_filled",
                                         "width": "fill",
-                                        "text": ["tag": "plain_text", "content": "✓ 允许执行"],
+                                        "text": ["tag": "plain_text", "content": "✓ 允许"],
                                         "behaviors": [
                                             ["type": "callback", "value": allowVal]
                                         ]
@@ -1589,7 +1488,7 @@ final class FeishuCardService: ObservableObject {
                                         "tag": "button",
                                         "type": "danger",
                                         "width": "fill",
-                                        "text": ["tag": "plain_text", "content": "✕ 拒绝操作"],
+                                        "text": ["tag": "plain_text", "content": "✕ 拒绝"],
                                         "behaviors": [
                                             ["type": "callback", "value": denyVal]
                                         ]
@@ -1600,24 +1499,9 @@ final class FeishuCardService: ObservableObject {
                     ])
                 }
                 bodyElements.append([
-                    "tag": "column_set",
-                    "flex_mode": "none",
-                    "background_style": "grey-50",
-                    "columns": [
-                        [
-                            "tag": "column",
-                            "width": "weighted",
-                            "weight": 1,
-                            "padding": "7px 10px 7px 10px",
-                            "elements": [
-                                [
-                                    "tag": "markdown",
-                                    "text_size": "notation",
-                                    "content": "<font color='grey'>🛡️ \(isCardCallbackSubscribed ? "直接点按钮，或" : "")左滑本卡回复「允许 / y」立即在 Mac 上放行；回复「拒绝 / n」拦截本次操作</font>"
-                                ]
-                            ]
-                        ]
-                    ]
+                    "tag": "markdown",
+                    "text_size": "notation",
+                    "content": "<font color='grey'>↩ \(isCardCallbackSubscribed ? "点按钮或" : "")回复 y 放行 / n 拦截</font>"
                 ])
             }
         }
@@ -1628,9 +1512,18 @@ final class FeishuCardService: ObservableObject {
             ["tag": "standard_icon", "token": "ai-common_colorful"]
         }
 
-        let headerTitle = isChoice ? "\(session.project) · 等待你的选择" : (isPermission ? "\(session.project) · 权限审批" : "\(session.project) · 等待你的确认")
-        let headerSub = isChoice ? "\(session.brand.displayName) · 停下来等你拍板方案" : "\(session.brand.displayName) · 需要你放行电脑操作权限"
-        let firstTag = isChoice ? "待选择" : (isPermission ? "权限审批" : "待确认")
+        let headerSub = isChoice
+            ? "\(brandLabel) · 等你拍板"
+            : (isPermission ? "\(brandLabel) · 等你放行" : "\(brandLabel) · 等你确认")
+        let firstTag = isChoice ? "待选择" : (isPermission ? "待审批" : "待确认")
+        let summaryBadge = isChoice ? "🟡 选方案" : (isPermission ? "🔴 放行？" : "🟠 待确认")
+        let summaryDetail = Self.extractNotificationPreview(summaryDetailSource, maxChars: 26)
+        let summaryLine = Self.formatSummaryLine(
+            badge: summaryBadge,
+            brand: brandLabel,
+            project: summaryProj,
+            detail: summaryDetail
+        )
 
         return [
             "schema": "2.0",
@@ -1638,21 +1531,13 @@ final class FeishuCardService: ObservableObject {
                 "update_multi": true,
                 "width_mode": "default",
                 "summary": [
-                    "content": "\(isChoice ? "🤔" : "🛡️") [\(session.brand.shortTag)] \(headerTitle)：\(String(cleanReason.prefix(36)))"
-                ],
-                "style": [
-                    "color": [
-                        "brand-surface": [
-                            "light_mode": theme.surfaceLightRGBA,
-                            "dark_mode": theme.surfaceDarkRGBA
-                        ]
-                    ]
+                    "content": summaryLine
                 ]
             ],
             "header": [
                 "title": [
                     "tag": "plain_text",
-                    "content": headerTitle
+                    "content": cardTitle
                 ],
                 "subtitle": [
                     "tag": "plain_text",
@@ -1665,37 +1550,269 @@ final class FeishuCardService: ObservableObject {
                         "tag": "text_tag",
                         "text": ["tag": "plain_text", "content": firstTag],
                         "color": theme.primaryTagColor
-                    ],
-                    [
-                        "tag": "text_tag",
-                        "text": ["tag": "plain_text", "content": session.brand.shortTag],
-                        "color": theme.secondaryTagColor
                     ]
                 ]
             ],
             "body": [
                 "direction": "vertical",
-                "padding": "12px 12px 18px 12px",
-                "vertical_spacing": "12px",
+                "padding": "10px 12px 12px 12px",
+                "vertical_spacing": "8px",
                 "elements": bodyElements
             ]
         ]
     }
 
-    private func makeMetaColumn(label: String, valueMarkdown: String) -> [String: Any] {
-        [
-            "tag": "column",
-            "width": "weighted",
-            "weight": 1,
-            "padding": "8px 10px 8px 10px",
-            "elements": [
-                [
-                    "tag": "markdown",
-                    "text_size": "notation",
-                    "content": "<font color='grey'>\(label)</font>\n\(valueMarkdown)"
-                ]
-            ]
+    // MARK: - Concise Summary & Body Distillation Helpers
+
+    private static func formatSummaryLine(badge: String, brand: String, project: String, detail: String) -> String {
+        let head = "\(badge)｜\(brand)·\(project)"
+        let cleanDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanDetail.isEmpty, cleanDetail != project else {
+            return head
+        }
+        return "\(head)：\(cleanDetail)"
+    }
+
+    static func compactProjectTitle(_ raw: String, maxChars: Int = 14) -> String {
+        var s = raw
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let trailingTrim = CharacterSet(charactersIn: "….,。！？!?:：;；\"'“”‘’ ")
+        s = s.trimmingCharacters(in: trailingTrim)
+
+        let fillerPrefixes = [
+            "你还记得我让你帮我做的",
+            "你还记得之前让我做的",
+            "帮我检查一下我的",
+            "给我检查一下我的",
+            "帮我检查一下",
+            "给我检查一下",
+            "你能帮我看看",
+            "请你帮我看看",
+            "可以帮我看看",
+            "帮我看看",
+            "帮我写一个",
+            "帮我做一个",
+            "帮我改一下",
+            "帮我优化一下",
+            "我想让你帮我",
+            "请问一下",
+            "请帮我",
+            "帮我",
+            "给我",
+            "我想问一下",
+            "我发现现在",
+            "我发现",
+            "请问",
+            "我的",
+            "我"
         ]
+        // Only strip conversational filler for longer free-form prompts (keep short repo/folder names intact)
+        if s.count > 10 {
+            for prefix in fillerPrefixes {
+                if s.hasPrefix(prefix) {
+                    let rest = String(s.dropFirst(prefix.count))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: " ，,：:的"))
+                    if rest.count >= 4 {
+                        s = rest
+                        break
+                    }
+                }
+            }
+        }
+
+        // Collapse multiple spaces
+        while s.contains("  ") {
+            s = s.replacingOccurrences(of: "  ", with: " ")
+        }
+
+        if s.isEmpty { return "任务" }
+        if s.count <= maxChars { return s }
+        return String(s.prefix(maxChars)).trimmingCharacters(in: trailingTrim) + "…"
+    }
+
+    static func stripMarkdownForPlainText(_ raw: String) -> String {
+        var text = raw.replacingOccurrences(of: "\r\n", with: "\n")
+
+        // Remove fenced code blocks completely for previews
+        text = replacingRegex(in: text, pattern: "```[\\s\\S]*?```", with: " ")
+        // Replace markdown links [label](url) with just label
+        text = replacingRegex(in: text, pattern: "\\[([^\\]]+)\\]\\([^\\)]+\\)", with: "$1")
+        // Remove HTML/Feishu font tags
+        text = replacingRegex(in: text, pattern: "</?[^>]+>", with: "")
+        // Remove inline code backticks, bold/italic/strike markers
+        for token in ["**", "__", "~~", "`"] {
+            text = text.replacingOccurrences(of: token, with: "")
+        }
+        // Strip leading heading/quote/list prefixes per line
+        let lines = text.components(separatedBy: "\n").map { line -> String in
+            var l = line.trimmingCharacters(in: .whitespaces)
+            l = replacingRegex(in: l, pattern: "^#{1,6}\\s*", with: "")
+            l = replacingRegex(in: l, pattern: "^>+\\s*", with: "")
+            l = replacingRegex(in: l, pattern: "^[-*•]\\s+", with: "")
+            l = replacingRegex(in: l, pattern: "^\\d+[.、)]\\s+", with: "")
+            return l.trimmingCharacters(in: .whitespaces)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func extractNotificationPreview(_ raw: String, maxChars: Int = 26) -> String {
+        let plain = stripMarkdownForPlainText(raw)
+        let lines = plain
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { line in
+                guard !line.isEmpty else { return false }
+                if line.allSatisfy({ "-=_*~·— ".contains($0) }) { return false }
+                if line.hasPrefix("http://") || line.hasPrefix("https://") || line.hasPrefix("/") { return false }
+                return true
+            }
+
+        guard var lead = lines.first else { return "" }
+
+        // Remove common chatty lead-in phrases so the conclusion surfaces immediately
+        let chattyLeadIns = [
+            "好的，", "好的！", "好，", "没问题，", "没问题！", "当然，", "当然可以，",
+            "我已经帮你", "已经帮你", "已为你", "帮你", "刚看了一下，", "刚翻了一遍，"
+        ]
+        for phrase in chattyLeadIns where lead.hasPrefix(phrase) {
+            let trimmed = String(lead.dropFirst(phrase.count)).trimmingCharacters(in: .whitespaces)
+            if trimmed.count >= 4 {
+                lead = trimmed
+                break
+            }
+        }
+
+        // Prefer stopping at the first sentence boundary if it already carries enough info
+        let sentenceStops: Set<Character> = ["。", "！", "？", "!", "?"]
+        if let stopIdx = lead.firstIndex(where: { sentenceStops.contains($0) }) {
+            let firstSentence = String(lead[...stopIdx])
+            if firstSentence.count >= 8 && firstSentence.count <= maxChars + 4 {
+                lead = firstSentence
+            }
+        }
+
+        while lead.contains("  ") {
+            lead = lead.replacingOccurrences(of: "  ", with: " ")
+        }
+        if lead.count <= maxChars {
+            return lead
+        }
+        let clipped = String(lead.prefix(maxChars))
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ，,、：:;；-"))
+        return clipped + "…"
+    }
+
+    static func distillCardBody(
+        _ raw: String,
+        maxChars: Int = 160,
+        maxBullets: Int = 3
+    ) -> (concise: String, wasTruncated: Bool, totalChars: Int) {
+        let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let totalChars = trimmedRaw.count
+        guard !trimmedRaw.isEmpty else {
+            return ("任务已完成。", false, 0)
+        }
+
+        // Lightly clean markdown: remove code fences, simplify file:// links to basename, drop horizontal rules
+        var cleaned = trimmedRaw.replacingOccurrences(of: "\r\n", with: "\n")
+        let hadCodeFence = cleaned.contains("```")
+        cleaned = replacingRegex(in: cleaned, pattern: "```[\\s\\S]*?```", with: "")
+        cleaned = replacingRegex(in: cleaned, pattern: "\\[([^\\]]+)\\]\\([^\\)]+\\)", with: "$1")
+        cleaned = replacingRegex(in: cleaned, pattern: "(?m)^\\s*[-*_]{3,}\\s*$", with: "")
+
+        let rawLines = cleaned
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        var leadParagraph = ""
+        var bullets: [String] = []
+
+        for line in rawLines {
+            // Skip pure heading lines if they are generic labels like "总结" or "修改如下"
+            if line.hasPrefix("#") {
+                let headingBody = replacingRegex(in: line, pattern: "^#{1,6}\\s*", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                if leadParagraph.isEmpty && headingBody.count >= 6 {
+                    leadParagraph = "**\(headingBody)**"
+                }
+                continue
+            }
+
+            let isBullet = line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ")
+                || (line.range(of: "^\\d+[.、)]\\s+", options: .regularExpression) != nil)
+
+            if isBullet {
+                let body = replacingRegex(in: line, pattern: "^([-*•]|\\d+[.、)])\\s+", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                guard !body.isEmpty else { continue }
+                if bullets.count < maxBullets {
+                    let shortItem = body.count > 44 ? String(body.prefix(44)) + "…" : body
+                    bullets.append("• \(shortItem)")
+                }
+            } else if leadParagraph.isEmpty {
+                var first = line
+                if first.count > 88 {
+                    if let stopIdx = first.prefix(88).lastIndex(where: { "。！？!?.；;".contains($0) }),
+                       first.distance(from: first.startIndex, to: stopIdx) >= 24 {
+                        first = String(first[...stopIdx])
+                    } else {
+                        first = String(first.prefix(86)) + "…"
+                    }
+                }
+                leadParagraph = first
+            } else if bullets.count < maxBullets && leadParagraph.count < 90 {
+                // Secondary short prose lines become compact bullets
+                let shortItem = line.count > 44 ? String(line.prefix(44)) + "…" : line
+                bullets.append("• \(shortItem)")
+            }
+        }
+
+        var parts: [String] = []
+        if !leadParagraph.isEmpty {
+            parts.append(leadParagraph)
+        }
+        if !bullets.isEmpty {
+            parts.append(bullets.joined(separator: "\n"))
+        }
+
+        var concise = parts.joined(separator: "\n")
+        if concise.isEmpty {
+            concise = String(trimmedRaw.prefix(maxChars))
+        }
+        if concise.count > maxChars {
+            concise = String(concise.prefix(maxChars)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+
+        let wasTruncated = hadCodeFence || totalChars > maxChars + 25 || rawLines.count > (bullets.count + 2)
+        return (concise, wasTruncated, totalChars)
+    }
+
+    private static func parseChangedFiles(_ filesSummary: String?) -> [String] {
+        guard var raw = filesSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return []
+        }
+        for prefix in ["改动文件：", "改动文件:", "修改文件：", "修改文件:", "改动：", "改动:"] {
+            if raw.hasPrefix(prefix) {
+                raw = String(raw.dropFirst(prefix.count))
+                break
+            }
+        }
+        return raw
+            .components(separatedBy: CharacterSet(charactersIn: ",，、\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func replacingRegex(in text: String, pattern: String, with template: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+            return text
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
     }
 
     private func buildFallbackCardV1(title: String, color: String, markdown: String) -> [String: Any] {

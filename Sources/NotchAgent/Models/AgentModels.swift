@@ -32,6 +32,17 @@ enum AgentBrand: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    var compactLabel: String {
+        switch self {
+        case .claude: return "Claude"
+        case .codex: return "Codex"
+        case .agy: return "AGY"
+        case .workbuddy: return "WorkBuddy"
+        case .cursor: return "Cursor"
+        case .generic: return "Agent"
+        }
+    }
+
     var primaryColor: Color {
         switch self {
         case .claude: return Color(hex: 0xD97757)    // Terracotta Clawd orange

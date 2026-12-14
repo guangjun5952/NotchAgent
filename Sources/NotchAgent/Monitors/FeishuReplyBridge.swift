@@ -417,29 +417,31 @@ final class FeishuReplyBridge: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     let targetCardId = record?.messageId ?? cardMessageId
+                    let shortProject = FeishuCardService.compactProjectTitle(project, maxChars: 16)
+                    let shortBrand = record?.brand.compactLabel ?? brandName
                     if approved {
                         await self.feishu.patchResolvedCard(
                             messageId: targetCardId,
-                            title: "✅ \(project) · 已远程批准权限",
-                            subtitle: "\(brandName) · 已在 Mac 上自动放行继续执行",
-                            detailMarkdown: "已通过飞书远程放行该次电脑操作权限，Mac 端任务正在继续推进。",
+                            title: shortProject,
+                            subtitle: "\(shortBrand) · 已放行",
+                            detailMarkdown: "已远程放行，Mac 端继续执行中。",
                             templateColor: "green"
                         )
                         await self.feishu.sendTextReply(
                             toMessageId: replyMessageId,
-                            text: resolved ? "✅ 已远程放行 \(brandName)（\(project)）的电脑权限请求，任务正在继续执行！" : "✅ 已记录放行指令（该请求可能已在 Mac 本地处理完毕）。"
+                            text: resolved ? "✅ 已放行（\(shortBrand)·\(shortProject)）" : "✅ 已记录放行（Mac 端可能已处理）"
                         )
                     } else {
                         await self.feishu.patchResolvedCard(
                             messageId: targetCardId,
-                            title: "🛑 \(project) · 已远程拒绝权限",
-                            subtitle: "\(brandName) · 已拦截本次电脑操作",
-                            detailMarkdown: "已通过飞书远程拒绝本次权限请求，Mac 端操作已被安全拦截。",
+                            title: shortProject,
+                            subtitle: "\(shortBrand) · 已拒绝",
+                            detailMarkdown: "已远程拦截本次操作。",
                             templateColor: "grey"
                         )
                         await self.feishu.sendTextReply(
                             toMessageId: replyMessageId,
-                            text: resolved ? "🛑 已远程拒绝 \(brandName)（\(project)）的权限请求，本次操作已拦截。" : "🛑 已记录拒绝指令（该请求可能已超时或已在本地处理）。"
+                            text: resolved ? "🛑 已拒绝（\(shortBrand)·\(shortProject)）" : "🛑 已记录拒绝（请求可能已超时）"
                         )
                     }
                 }
@@ -489,12 +491,14 @@ final class FeishuReplyBridge: ObservableObject {
         let brandName = record?.brand.displayName ?? "Agent"
         let targetCardId = record?.messageId ?? cardMessageId
 
+        let shortProject = FeishuCardService.compactProjectTitle(project, maxChars: 16)
+        let shortBrand = record?.brand.compactLabel ?? brandName
         Task {
             await feishu.patchResolvedCard(
                 messageId: targetCardId,
-                title: "✅ \(project) · 已提交你的选择",
-                subtitle: "\(brandName) · 已回传给 Agent 继续执行",
-                detailMarkdown: "**你的选择**\n\(selectedText)",
+                title: shortProject,
+                subtitle: "\(shortBrand) · 已选方案",
+                detailMarkdown: "已选：**\(selectedText)**",
                 templateColor: "green"
             )
         }
