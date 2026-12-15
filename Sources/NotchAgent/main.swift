@@ -393,7 +393,7 @@ extension AppDelegate: NSMenuDelegate {
         fsDoneItem.state = store.feishu.config.notifyOnComplete ? .on : .off
         feishuMenu.addItem(fsDoneItem)
 
-        let fsProgressItem = NSMenuItem(title: "中途阶段汇报发「进行中」进展卡（不误报完成）", action: #selector(toggleFeishuProgress), keyEquivalent: "")
+        let fsProgressItem = NSMenuItem(title: "中途阶段汇报也发飞书进展卡（默认关闭）", action: #selector(toggleFeishuProgress), keyEquivalent: "")
         fsProgressItem.target = self
         fsProgressItem.state = store.feishu.config.notifyOnProgress ? .on : .off
         feishuMenu.addItem(fsProgressItem)

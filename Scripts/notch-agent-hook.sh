@@ -199,6 +199,15 @@ def clean_summary(text: str, limit: int = 1800) -> str:
         return joined[:limit].rstrip() + "…"
     return joined
 
+def is_guardian_review_json(text: str) -> bool:
+    t = (text or "").strip()
+    return (
+        t.startswith("{")
+        and '"risk_level"' in t
+        and '"user_authorization"' in t
+        and '"outcome"' in t
+    )
+
 def inspect_transcript(path: str):
     """Returns (latest_text, latest_phase, is_subagent)."""
     if not path:
@@ -209,12 +218,25 @@ def inspect_transcript(path: str):
     is_subagent = False
     try:
         with open(path, "rb") as f:
-            head = f.read(12288).decode("utf-8", errors="ignore")
-            for ln in head.splitlines()[:5]:
+            for _ in range(5):
+                raw_ln = f.readline(524288)
+                if not raw_ln:
+                    break
+                ln = raw_ln.decode("utf-8", errors="ignore").strip()
+                if not ln.startswith("{"):
+                    continue
                 try:
                     o = json.loads(ln)
                     p = o.get("payload") or {}
-                    if p.get("parent_thread_id") or p.get("thread_source") == "guardian_review" or (isinstance(p.get("source"), dict) and "subagent" in p.get("source")):
+                    src = p.get("source")
+                    tsrc = str(p.get("thread_source") or "").lower()
+                    if (
+                        p.get("parent_thread_id")
+                        or "guardian" in tsrc
+                        or "subagent" in tsrc
+                        or (isinstance(src, dict) and "subagent" in src)
+                        or (isinstance(src, str) and ("subagent" in src.lower() or "guardian" in src.lower()))
+                    ):
                         is_subagent = True
                         break
                 except Exception:
@@ -402,6 +424,8 @@ if ev_lower in ("stop", "completed", "done"):
     if is_subagent or data.get("parent_thread_id"):
         sys.exit(0)
     raw_reply = str(data.get("last_assistant_message") or data.get("last_agent_message") or "").strip() or t_reply
+    if is_guardian_review_json(raw_reply):
+        sys.exit(0)
     explicit_phase = str(data.get("phase") or t_phase or "").lower()
     if explicit_phase == "commentary" or raw_reply.lstrip().startswith("[STATUS]"):
         payload["event"] = "progress_update"

@@ -399,6 +399,20 @@ final class AgentMonitorStore: ObservableObject {
                 existing.mediaPaths = mp
             }
             hookSessions.removeValue(forKey: sessionKey)
+
+            let recentCodexRolloutDone = brand == .codex && unreadCompletedSessions.values.contains { s in
+                s.brand == .codex &&
+                s.id.hasPrefix("done-codex-") &&
+                Date().timeIntervalSince(s.lastUpdatedAt) < 15 &&
+                ((existing.rawSessionId != nil && s.rawSessionId == existing.rawSessionId) ||
+                 (existing.workingDirectory != nil && s.workingDirectory == existing.workingDirectory) ||
+                 s.project == existing.project)
+            }
+            if recentCodexRolloutDone {
+                rebuildSessionList()
+                return
+            }
+
             unreadCompletedSessions[existing.id] = existing
             rebuildSessionList()
             pushWard.notifyTaskCompleted(existing)
@@ -689,7 +703,9 @@ final class AgentMonitorStore: ObservableObject {
                     s.brand == .codex &&
                     s.id.hasPrefix("hook-") &&
                     Date().timeIntervalSince(s.lastUpdatedAt) < 15 &&
-                    ((snap.cwd != nil && s.workingDirectory == snap.cwd) || s.project == snap.projectTitle)
+                    ((snap.codexUUID != nil && s.rawSessionId == snap.codexUUID) ||
+                     (snap.cwd != nil && s.workingDirectory == snap.cwd) ||
+                     s.project == snap.projectTitle)
                 }
                 if !recentHookDone {
                     let firstLine = snap.replySummary?.split(separator: "\n").first.map { String($0.prefix(64)) }

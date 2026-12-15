@@ -34,7 +34,7 @@ struct FeishuConfig: Codable {
         chatId: String = "",
         webhookURL: String = "",
         notifyOnComplete: Bool = true,
-        notifyOnProgress: Bool = true,
+        notifyOnProgress: Bool = false,
         notifyOnWaiting: Bool = true,
         animatedHUD: Bool = false,
         attachResultMedia: Bool = true,
@@ -59,7 +59,7 @@ struct FeishuConfig: Codable {
         self.chatId = try c.decodeIfPresent(String.self, forKey: .chatId) ?? ""
         self.webhookURL = try c.decodeIfPresent(String.self, forKey: .webhookURL) ?? ""
         self.notifyOnComplete = try c.decodeIfPresent(Bool.self, forKey: .notifyOnComplete) ?? true
-        self.notifyOnProgress = try c.decodeIfPresent(Bool.self, forKey: .notifyOnProgress) ?? true
+        self.notifyOnProgress = try c.decodeIfPresent(Bool.self, forKey: .notifyOnProgress) ?? false
         self.notifyOnWaiting = try c.decodeIfPresent(Bool.self, forKey: .notifyOnWaiting) ?? true
         self.animatedHUD = try c.decodeIfPresent(Bool.self, forKey: .animatedHUD) ?? false
         self.attachResultMedia = try c.decodeIfPresent(Bool.self, forKey: .attachResultMedia) ?? true

@@ -51,7 +51,7 @@
 - **像素小人完工提醒 + 精准跳回对应窗口** — 任务完工或等待授权时，在刘海内弹出对应 AI 的像素小人庆祝动画与轻提示音。点击卡片或「查看 ↗」可按 **精确 TTY / 工作区目录** 切回真正完工的 Terminal / iTerm2 标签页、VS Code / Cursor 窗口或 Codex 桌面端。
 - **离开工位也能随时盯盘：iPhone 灵动岛实时同步 (PushWard)** — 支持在 iPhone 顶部灵动岛收起态切换「项目简称优先（如 `兰溪+1 | 2▶1✓`）」或「AI 矩阵分布（如 `C1X1 | 2▶1✓`）」两种高密度排法，长按展开 4 槽位实时队列，同步更新桌面小组件，并用 10 分钟绿灯保活窗规避 iOS 频繁重建限流。
 - **飞书卡片 2.0 双向遥控（无需公网服务器）** — 按 Claude（陶土橙）/ Codex（深钴蓝）/ Antigravity（天青蓝）/ WorkBuddy（薄荷翡）分色推送，内置 SwiftUI 原生渲染的 12 帧动态像素卡匣 GIF，自动附带产出图片拼图与 `h264_videotoolbox` 硬件转码的可直播 MP4 视频。
-- **中途阶段汇报不误报完成** — 自动识别 Codex `phase: commentary` / `[STATUS]` 中途汇报并过滤内部子代理/guardian 线程，单独推送蓝底「阶段进展 · IN PROGRESS」卡片，绝不再误报成「任务已完成」。
+- **中途阶段汇报不打扰、不误报完成** — 自动识别 Codex `phase: commentary` / `[STATUS]` 中途汇报并过滤内部子代理/guardian 线程，默认仅在最终完成或需要选择/审批时推送飞书结果卡片（如需中途进展卡可在菜单栏手动开启）。
 - **远程选择题 + 电脑权限一键审批 + 左滑续跑** — 当 Agent 中途停下来让你做方案选择（Codex `request_user_input_async` / Antigravity `ask_question` / Claude `AskUserQuestion`）或请求电脑命令执行权限（`PermissionRequest` 同步长轮询钩子）时，飞书直接弹出交互选项与允许/拒绝审批卡；点按钮或左滑回复数字 / `允许` / `拒绝` / 新指令，立即回传本机并唤醒原会话继续执行。
 
 ---

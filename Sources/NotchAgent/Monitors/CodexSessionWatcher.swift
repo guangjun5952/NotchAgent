@@ -158,38 +158,34 @@ final class CodexSessionWatcher {
         var isSubagent = false
         var title = "Codex 会话"
 
-        if let handle = try? FileHandle(forReadingFrom: url) {
-            defer { try? handle.close() }
-            if let headData = try? handle.read(upToCount: 16384),
-               let headText = String(data: headData, encoding: .utf8) {
-                for line in headText.split(separator: "\n").prefix(6) {
-                    guard let d = line.data(using: .utf8),
-                          let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                          let payload = obj["payload"] as? [String: Any] else { continue }
+        for lineData in Self.readHeaderLines(from: url, maxLines: 6, maxBytes: 524_288) {
+            guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                  let payload = obj["payload"] as? [String: Any] else { continue }
 
-                    // Detect internal Codex child subagents & guardian review threads so they never trigger fake top-level completion cards
-                    if let parentId = payload["parent_thread_id"] as? String, !parentId.isEmpty {
-                        isSubagent = true
-                    }
-                    if let threadSource = payload["thread_source"] as? String,
-                       threadSource == "guardian_review" || threadSource.contains("subagent") {
-                        isSubagent = true
-                    }
-                    if let sourceDict = payload["source"] as? [String: Any], sourceDict["subagent"] != nil {
-                        isSubagent = true
-                    }
+            // Detect internal Codex child subagents & guardian review threads so they never trigger fake top-level completion cards
+            if let parentId = payload["parent_thread_id"] as? String, !parentId.isEmpty {
+                isSubagent = true
+            }
+            if let threadSource = (payload["thread_source"] as? String)?.lowercased(),
+               threadSource == "guardian_review" || threadSource.contains("guardian") || threadSource.contains("subagent") {
+                isSubagent = true
+            }
+            if let sourceDict = payload["source"] as? [String: Any], sourceDict["subagent"] != nil {
+                isSubagent = true
+            } else if let sourceStr = (payload["source"] as? String)?.lowercased(),
+                      sourceStr.contains("subagent") || sourceStr.contains("guardian") {
+                isSubagent = true
+            }
 
-                    if let c = payload["cwd"] as? String {
-                        cwd = c
-                        let folder = URL(fileURLWithPath: c).lastPathComponent
-                        if !folder.isEmpty && folder != "new-chat" {
-                            title = folder
-                        }
-                    }
-                    if let orig = payload["originator"] as? String {
-                        isDesktop = orig.lowercased().contains("desktop") || orig.lowercased().contains("chatgpt") || orig.lowercased().contains("app")
-                    }
+            if let c = payload["cwd"] as? String {
+                cwd = c
+                let folder = URL(fileURLWithPath: c).lastPathComponent
+                if !folder.isEmpty && folder != "new-chat" {
+                    title = folder
                 }
+            }
+            if let orig = payload["originator"] as? String {
+                isDesktop = orig.lowercased().contains("desktop") || orig.lowercased().contains("chatgpt") || orig.lowercased().contains("app")
             }
         }
 
@@ -289,6 +285,9 @@ final class CodexSessionWatcher {
                     stepsSinceComplete = 0
                     if let msg = payload?["last_agent_message"] as? String {
                         let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if Self.isGuardianReviewJSON(trimmed) {
+                            return nil
+                        }
                         let m = AgyTranscriptWatcher.extractMediaPaths(from: msg, cwd: meta.cwd)
                         if !m.isEmpty { latestMediaPaths = m }
                         let cleaned = AgyTranscriptWatcher.cleanSummary(msg, maxLen: 1800)
@@ -360,6 +359,9 @@ final class CodexSessionWatcher {
                         }
                         if !parts.isEmpty {
                             let rawJoined = parts.joined(separator: "\n")
+                            if Self.isGuardianReviewJSON(rawJoined) {
+                                return nil
+                            }
                             let m = AgyTranscriptWatcher.extractMediaPaths(from: rawJoined, cwd: meta.cwd)
                             if !m.isEmpty { latestMediaPaths = m }
                             let cleaned = AgyTranscriptWatcher.cleanSummary(rawJoined, maxLen: 1800)
@@ -440,7 +442,10 @@ final class CodexSessionWatcher {
         var justCompleted = false
         if lastTaskCompleteIndex >= 0 && lastTaskCompleteIndex > lastAbortedIndex && !isRunning && activeChoice == nil {
             let completeAge = now.timeIntervalSince(lastTaskCompleteDate ?? modDate)
-            let hasGenuineFinal = !lastCompleteWasStatusOnly && (lastFinalAnswerIndex >= lastTaskStartedIndex || latestFinalAnswer != nil)
+            let hasCurrentTurnFinal = (lastTaskStartedIndex >= 0)
+                ? (lastFinalAnswerIndex >= lastTaskStartedIndex)
+                : (latestFinalAnswer != nil)
+            let hasGenuineFinal = !lastCompleteWasStatusOnly && hasCurrentTurnFinal
 
             if hasCompletedInitialBaseline && hasGenuineFinal {
                 if let prevKnownOrd {
@@ -524,6 +529,40 @@ final class CodexSessionWatcher {
             }
         }
         return nil
+    }
+
+    private static func readHeaderLines(from url: URL, maxLines: Int, maxBytes: Int) -> [Data] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+
+        var buffer = Data()
+        var lines: [Data] = []
+        let chunkSize = 32_768
+
+        while lines.count < maxLines && buffer.count < maxBytes {
+            let remaining = maxBytes - buffer.count
+            guard let chunk = try? handle.read(upToCount: min(chunkSize, remaining)), !chunk.isEmpty else {
+                break
+            }
+            buffer.append(chunk)
+            while lines.count < maxLines, let nl = buffer.firstIndex(of: 0x0A) {
+                let line = Data(buffer[..<nl])
+                buffer.removeSubrange(...nl)
+                if !line.isEmpty { lines.append(line) }
+            }
+        }
+        if lines.count < maxLines && !buffer.isEmpty {
+            lines.append(buffer)
+        }
+        return lines
+    }
+
+    private static func isGuardianReviewJSON(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{") else { return false }
+        return trimmed.contains("\"risk_level\"")
+            && trimmed.contains("\"user_authorization\"")
+            && trimmed.contains("\"outcome\"")
     }
 
     private static func extractTrailingUUID(from name: String) -> String? {
