@@ -36,7 +36,7 @@ struct FeishuConfig: Codable {
         notifyOnComplete: Bool = true,
         notifyOnProgress: Bool = false,
         notifyOnWaiting: Bool = true,
-        animatedHUD: Bool = false,
+        animatedHUD: Bool = true,
         attachResultMedia: Bool = true,
         bidirectionalReply: Bool = true
     ) {
@@ -61,7 +61,7 @@ struct FeishuConfig: Codable {
         self.notifyOnComplete = try c.decodeIfPresent(Bool.self, forKey: .notifyOnComplete) ?? true
         self.notifyOnProgress = try c.decodeIfPresent(Bool.self, forKey: .notifyOnProgress) ?? false
         self.notifyOnWaiting = try c.decodeIfPresent(Bool.self, forKey: .notifyOnWaiting) ?? true
-        self.animatedHUD = try c.decodeIfPresent(Bool.self, forKey: .animatedHUD) ?? false
+        self.animatedHUD = try c.decodeIfPresent(Bool.self, forKey: .animatedHUD) ?? true
         self.attachResultMedia = try c.decodeIfPresent(Bool.self, forKey: .attachResultMedia) ?? true
         self.bidirectionalReply = try c.decodeIfPresent(Bool.self, forKey: .bidirectionalReply) ?? true
     }
@@ -1078,7 +1078,7 @@ final class FeishuCardService: ObservableObject {
 
         var bodyElements: [[String: Any]] = []
 
-        // Optional animated HUD banner (off by default for clean compact cards)
+        // Live Animated NotchAgent Hardware Cartridge HUD banner (enabled by default)
         if let animatedBannerKey {
             bodyElements.append([
                 "tag": "img",
